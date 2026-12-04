@@ -55,7 +55,8 @@ const PERSONAS = {
     say:{ tap:["きらきら〜","うふふ","♡"], receive:["すてき…♡","たからもの"], lose:["いってらっしゃい"], welcome:["いらっしゃい♡"],
           chat:["♪","♡","ふわ〜"], scared:["きゃっ"], wake:["いい夢みた"], born:["はじめまして♡"], proud:["うっとり"], pick:["わたし？♡"] } },
 };
-const BODY = { round:[1,1,0], bean:[.86,1.1,.06], wide:[1.14,.88,.04], egg:[.94,1.02,.12], tall:[.8,1.16,.03] };
+// every body is a perfect circle (the keys stay so each genre keeps the same face)
+const BODY = { round:[1,1,0], bean:[1,1,0], wide:[1,1,0], egg:[1,1,0], tall:[1,1,0] };
 
 function create(gid, color){
   const r = seeded(hashStr(gid));
@@ -301,16 +302,7 @@ function update(c, dt, env){
 
 /* ---------- drawing ---------- */
 function bodyPath(ctx, c, R){
-  const [ax, ay, egg] = BODY[c.face.body];
-  const N = 30; ctx.beginPath();
-  for (let i = 0; i <= N; i++){
-    const th = i / N * TAU, cs = Math.cos(th), sn = Math.sin(th);
-    const k = 1 + .028 * Math.sin(3 * th + c.t * 1.7 * c.face.wob) + .016 * Math.sin(5 * th - c.t * 1.1);
-    const ry = ay * (sn > 0 ? 1 + egg : 1 - egg * .6);
-    const px = cs * ax * R * k, py = sn * ry * R * k;
-    i ? ctx.lineTo(px, py) : ctx.moveTo(px, py);
-  }
-  ctx.closePath();
+  ctx.beginPath(); ctx.arc(0, 0, R, 0, TAU);
 }
 function faceParts(c){
   let eyes = c.face.eye, mouth = c.face.mouth, brows = c.face.brows ? "plain" : null, cheeks = c.face.cheeks ? .35 : 0, extra = null;
@@ -475,7 +467,6 @@ function draw(ctx, c, x, y, r, opt = {}){
   const g = ctx.createLinearGradient(0, -ay * R, 0, ay * R);
   g.addColorStop(0, shade(col, .13)); g.addColorStop(.55, col); g.addColorStop(1, shade(col, -.14));
   ctx.fillStyle = g; ctx.fill();
-  ctx.lineWidth = Math.max(1.5, R * .075); ctx.strokeStyle = shade(col, -.3); ctx.stroke();
   ctx.fillStyle = "rgba(255,255,255,.35)"; ctx.beginPath(); ctx.ellipse(-ax * R * .4, -ay * R * .52, R * .22, R * .11, -.6, 0, TAU); ctx.fill();
   if (R >= 10) drawFace(ctx, c, R);
   else { ctx.fillStyle = INK; for (const s of [-1, 1]){ ctx.beginPath(); ctx.arc(s * R * .3, -R * .1, R * .12, 0, TAU); ctx.fill(); } }

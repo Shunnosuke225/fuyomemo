@@ -1,5 +1,5 @@
 // App-shell cache: same-origin files are served from cache and refreshed in the background.
-const CACHE = "fuyo-v5";
+const CACHE = "fuyo-v6";
 const SHELL = ["./", "./index.html", "./config.js","./chara.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", e => {

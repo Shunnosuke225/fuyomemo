@@ -107,6 +107,8 @@ img.full{border-radius:12px;max-height:55vh;object-fit:contain;background:var(--
 .btn.warn{color:var(--warn);border-color:color-mix(in srgb,var(--warn) 45%,var(--line))}
 .btn.danger{color:var(--danger);border-color:color-mix(in srgb,var(--danger) 45%,var(--line))}
 .btn.solid-danger{background:var(--danger);color:#2a0710;border-color:var(--danger)}
+.btn.vrc{background:#3d8bff;color:#fff;border-color:#3d8bff;font-weight:700;align-self:flex-start}
+#muteBtn[aria-pressed="true"]{color:var(--danger)}
 .btn:disabled{opacity:.5;cursor:default}
 .field{background:var(--ink-3);border:1px solid var(--line);border-radius:10px;padding:9px 11px;font-size:16px;width:100%;min-width:0}
 .row .field{width:auto;flex:1}
@@ -153,6 +155,9 @@ img.full{border-radius:12px;max-height:55vh;object-fit:contain;background:var(--
     <button id="dueBtn" class="pill" type="button">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M8 3v4M16 3v4M3 10h18"/></svg>
       <span id="dueCount">期限 0</span>
+    </button>
+    <button id="muteBtn" class="pill round" type="button" aria-label="効果音" aria-pressed="false">
+      <svg id="muteIcon" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9z"/><path class="wave" d="M16.5 8.5a5 5 0 0 1 0 7M19 6a8.5 8.5 0 0 1 0 12"/><path class="x" d="m16 9 6 6m0-6-6 6" style="display:none"/></svg>
     </button>
     <button id="setBtn" class="pill round" type="button" aria-label="設定">
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/></svg>
@@ -214,6 +219,7 @@ img.full{border-radius:12px;max-height:55vh;object-fit:contain;background:var(--
 </div>
 
 <script src="config.js"></script>
+<script src="chara.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js"></script>
 <script>
 {
@@ -288,7 +294,7 @@ function placeMemo(id, m){
   if (m.deletedAt){ memos.delete(id); trash.set(id, m); } else { trash.delete(id); memos.set(id, m); }
 }
 function loadMemoRows(rows){ memos = new Map(); trash = new Map(); for (const r of rows) placeMemo(r.id, memoFromRow(r)); }
-const genreFromRow = r => ({ name:r.name, color:r.color, createdAt:Date.parse(r.created_at)||0 });
+const genreFromRow = r => ({ name:r.name, color:r.color, createdAt:Date.parse(r.created_at)||0, parent:"parent" in r ? r.parent : undefined });
 
 /* ---------- boot: config -> auth -> data ---------- */
 function config(){
@@ -349,6 +355,7 @@ async function start(user){
   if (s.data) settings = { geminiKey:s.data.gemini_key||"", geminiModel:s.data.gemini_model||"" };
   setStatus("", "sync");
   rebuild(); saveCache(); refreshSigned(); handleShare(); purgeTrash();
+  setTimeout(() => { charaLive = true; worldBlue(); }, 1200);
   sb.channel("fuyo-" + uid)
     .on("postgres_changes", { event:"*", schema:"public", table:"memos" }, p => {
       if (p.eventType === "DELETE"){ memos.delete(p.old.id); trash.delete(p.old.id); } else placeMemo(p.new.id, memoFromRow(p.new));
@@ -387,8 +394,15 @@ async function refreshSigned(){
 /* ---------- writes ---------- */
 async function putGenre(id, g){
   genres.set(id, g); rebuild(); saveCache();
-  const { error } = await sb.from("genres").upsert({ id, name:g.name, color:g.color, created_at:new Date(g.createdAt).toISOString() });
-  if (error) toast("ジャンルを保存できませんでした");
+  const { error } = await sb.from("genres").upsert(genreToRow(id, g));
+  if (error) dbError(error);
+  return !error;
+}
+// parent is only sent when set, so databases without the column keep working
+function genreToRow(id, g){
+  const row = { id, name:g.name, color:g.color, created_at:new Date(g.createdAt).toISOString() };
+  if (g.parent !== undefined) row.parent = g.parent || null;
+  return row;
 }
 function dbError(error){
   console.error(error);
@@ -403,11 +417,13 @@ async function putMemo(id, m){
 }
 async function trashMemo(id){
   const m = memos.get(id); if (!m) return;
+  Sfx.play("crunch"); react(m.genre, "cry");
+  allHubs().forEach(n => { if (n.gid !== m.genre) setTimeout(() => Ch.react(n.ch, "scared"), 80 + Math.random()*400); });
   const ok = await putMemo(id, { ...m, deletedAt:Date.now() });
   if (ok) toast("ゴミ箱に入れました（7日後に完全に消えます）", "元に戻す", () => restoreMemo(id));
   else placeMemo(id, m), rebuild();
 }
-function restoreMemo(id){ const m = trash.get(id); if (m) putMemo(id, { ...m, deletedAt:null }); }
+function restoreMemo(id){ const m = trash.get(id); if (!m) return; putMemo(id, { ...m, deletedAt:null }); Sfx.play("whee"); setTimeout(() => react(m.genre, "welcomeBack"), 60); }
 async function purgeTrash(){
   const limit = Date.now() - TRASH_DAYS * 86400000;
   for (const [id, m] of [...trash]) if (m.deletedAt < limit) await deleteMemo(id);
@@ -420,6 +436,9 @@ async function deleteMemo(id){
   if (paths.length) sb.storage.from("files").remove(paths);
 }
 async function deleteGenre(id){
+  const h = hubOf(id);
+  if (h){ Sfx.play("poof"); allHubs().filter(n => n !== h).sort((a,b) => Math.hypot(a.x-h.x,a.y-h.y) - Math.hypot(b.x-h.x,b.y-h.y)).slice(0,4).forEach((n,i) => setTimeout(() => Ch.react(n.ch, "surprised"), 120 + i*110)); }
+  for (const [cid, g] of genres) if (g.parent === id) putGenre(cid, { ...g, parent:null });
   genres.delete(id); rebuild(); saveCache();
   await sb.from("genres").delete().eq("id", id);
 }
@@ -640,7 +659,7 @@ async function enrich(id, { autoGenre, allowDeadline, manual = false }){
       if (allowDeadline && !m.deadline && DEADLINE_WORD.test(x.text)){ const d = detectDeadline(x.text); if (d){ patch.deadline = d; m.deadline = d; } } }
   }
   if (settings.geminiKey && (autoGenre || allowDeadline || !m.title)){
-    busy++; setStatus("Gemini が整理中…", "gemini");
+    busy++; setStatus("Gemini が整理中…", "gemini"); react(m.genre, "think");
     try {
       const r = await analyzeWithGemini(m);
       if (r){
@@ -655,20 +674,24 @@ async function enrich(id, { autoGenre, allowDeadline, manual = false }){
     finally { if (--busy === 0) setStatus("", "gemini"); }
   }
   const cur = memos.get(id);
+  if (cur) react(cur.genre, "thinkDone");
+  if (cur && patch.genre && patch.genre !== cur.genre){ Sfx.play("whoosh"); react(cur.genre, "lose"); setTimeout(() => react(patch.genre, "receive"), 250); }
   if (cur && Object.keys(patch).length){ await putMemo(id, { ...cur, ...patch }); if (notes.length) toast("Gemini: " + notes.join("・")); }
   else if (manual) toast("変更はありませんでした");
 }
 
 /* ---------- chip rail ---------- */
 const rail = $("#rail"), ta = $("#text"), sendBtn = $("#send");
-let addingGenre = false;
+let addingGenre = false, lastGuess = null;
 function renderRail(){
   const c = countBy();
   const guess = selectedGenre === "auto" ? guessGenre(ta.value + " " + (pending.x?.text||"")) : null;
-  const kids = [el("button",{className:"chip auto",type:"button","aria-pressed":String(selectedGenre==="auto"),onclick:()=>{selectedGenre="auto";focusGenre=null;renderRail();}},
+  if (guess && guess !== lastGuess) react(guess, "guess");
+  lastGuess = guess;
+  const kids = [el("button",{className:"chip auto",type:"button","aria-pressed":String(selectedGenre==="auto"),onclick:()=>{selectedGenre="auto";focusGenre=null;renderRail();Sfx.play("tick");reactAll("perk",250);}},
     el("span",{className:"dot"}), "自動", guess ? el("span",{className:"guess"},"→ " + gName(guess)) : null)];
   for (const [gid,g] of sortedGenres()) kids.push(el("button",{className:"chip",type:"button","aria-pressed":String(selectedGenre===gid),style:`--c:${g.color}`,
-    onclick:()=>{ selectedGenre = selectedGenre===gid ? "auto" : gid; focusGenre = selectedGenre==="auto" ? null : gid; renderRail(); }},
+    onclick:()=>{ selectedGenre = selectedGenre===gid ? "auto" : gid; focusGenre = selectedGenre==="auto" ? null : gid; renderRail(); Sfx.play("tick", { args:[1.2] }); if (selectedGenre === gid) react(gid, "pick"); }},
     el("span",{className:"dot"}), g.name, el("span",{className:"n"}, String(c.get(gid)||0))));
   if (addingGenre){
     const inp = el("input",{id:"newGenreName",type:"text",placeholder:"新しいジャンル",maxLength:20,
@@ -684,7 +707,7 @@ function createGenre(name){
   name = (name||"").trim(); if (!name) return;
   const exists = [...genres.entries()].find(([,g]) => g.name === name);
   addingGenre = false;
-  if (exists){ selectedGenre = exists[0]; renderRail(); return; }
+  if (exists){ selectedGenre = exists[0]; renderRail(); react(exists[0], "pick"); return; }
   const used = new Set([...genres.values()].map(g => g.color));
   const color = PALETTE.find(p => !used.has(p)) || PALETTE[genres.size % PALETTE.length];
   const id = "g" + uidGen(); selectedGenre = id;
@@ -759,6 +782,7 @@ async function save(){
       else { memo.filePath = path; memo.fileName = f.name.slice(0,120); }
     }
     spawnFor = gid; focusGenre = gid;
+    Sfx.play("pop"); setTimeout(() => react(gid, "receive"), 120);
     await putMemo(id, memo);
     ta.value = ""; autosize(); clearFile(); pending.deadlineOff = false; pending.x = null; pending.xUrl = null; renderHints();
     toast(`「${gName(gid)}」に保存${memo.deadline ? "・期限つき" : ""}`);
@@ -780,10 +804,11 @@ function handleShare(){
 
 /* ---------- sheets ---------- */
 const layer = $("#layer");
-function closeSheet(){ layer.replaceChildren(); }
+function closeSheet(){ if (layer.firstChild) Sfx.play("close"); layer.replaceChildren(); }
 function openSheet(...kids){
   const sheet = el("div",{className:"sheet",role:"dialog","aria-modal":"true"}, ...kids);
   const scrim = el("div",{className:"scrim",onclick:e=>{ if (e.target === scrim) closeSheet(); }}, sheet);
+  if (!layer.firstChild) Sfx.play("open");
   layer.replaceChildren(scrim);
 }
 document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
@@ -807,6 +832,8 @@ function memoSheet(id){
     kids.push(el("a",{className:"xpost",href:m.x.url.startsWith("https://") ? m.x.url : "#",target:"_blank",rel:"noopener",style:"text-decoration:none;color:inherit"},
       el("div",{className:"who"}, `${m.x.author} @${m.x.handle}`), el("div",{className:"body-text"}, m.x.text), grid));
   }
+  const wrld = (m.text||"").match(/wrld_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i);
+  if (wrld) kids.push(el("a",{className:"btn vrc",href:"https://vrchat.com/home/launch?worldId=" + wrld[0],target:"_blank",rel:"noopener"},"VRChatで開く"));
   for (const u of urlsIn(m.text)) if (u.startsWith("https://") && !(m.x && X_RE.test(u))) kids.push(el("a",{className:"linkcard",href:u,target:"_blank",rel:"noopener"}, el("b",{},hostOf(u)), el("span",{},u)));
 
   const dateIn = el("input",{id:"dlDate",className:"field",type:"date",value:m.deadline?.date||""});
@@ -823,15 +850,15 @@ function memoSheet(id){
 
   const gRow = el("div",{className:"row"});
   for (const [gid,g] of sortedGenres()) gRow.append(el("button",{className:"chip",type:"button",style:`--c:${g.color}`,"aria-pressed":String(gid===m.genre),
-    onclick:()=>{ putMemo(id,{...memos.get(id),genre:gid}); memoSheet(id); }}, el("span",{className:"dot"}), g.name));
+    onclick:()=>{ const from = memos.get(id).genre; if (from !== gid){ Sfx.play("whoosh"); react(from, "lose"); react(gid, "receive"); } putMemo(id,{...memos.get(id),genre:gid}); memoSheet(id); }}, el("span",{className:"dot"}), g.name));
   kids.push(el("div",{className:"label"},"ジャンルを変える"), gRow);
 
   const delRow = el("div",{className:"row"});
   const bottom = () => {
-    delRow.replaceChildren(
+    delRow.replaceChildren(...[
       el("button",{className:"btn danger",type:"button",onclick:()=>{ closeSheet(); trashMemo(id); }},"ゴミ箱に入れる"),
       settings.geminiKey ? el("button",{className:"btn",type:"button",onclick:async e=>{ e.currentTarget.disabled = true; await enrich(id,{autoGenre:true,allowDeadline:true,manual:true}); memoSheet(id); }},"Geminiで整理し直す") : null,
-      el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる"));
+      el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる")].filter(Boolean));
   };
   bottom(); kids.push(delRow);
   openSheet(...kids);
@@ -841,9 +868,17 @@ function genreSheet(gid){
   const g = genres.get(gid); if (!g) return;
   const list = [...memos.entries()].filter(([,m]) => m.genre === gid).sort((a,b) => b[1].createdAt - a[1].createdAt);
   const nameIn = el("input",{id:"gname",className:"field",type:"text",value:g.name,maxLength:20});
-  nameIn.addEventListener("change", () => { const v = nameIn.value.trim(); if (v && v !== g.name) putGenre(gid, { ...genres.get(gid), name:v }); });
+  nameIn.addEventListener("change", () => { const v = nameIn.value.trim(); if (v && v !== g.name){ putGenre(gid, { ...genres.get(gid), name:v }); react(gid, "dressup"); } });
   const sw = el("div",{className:"swatches"}, ...PALETTE.map(p => el("button",{className:"sw",type:"button","aria-label":"色 "+p,"aria-pressed":String(p===g.color),style:`background:${p}`,
-    onclick:()=>{ putGenre(gid,{...genres.get(gid),color:p}); genreSheet(gid); }})));
+    onclick:()=>{ putGenre(gid,{...genres.get(gid),color:p}); react(gid, "dressup"); genreSheet(gid); }})));
+  const family = new Set([gid]); { let q = [gid]; while (q.length){ const cur = q.pop(); for (const [cid,cg] of genres) if (cg.parent === cur && !family.has(cid)){ family.add(cid); q.push(cid); } } }
+  const parentSel = el("select",{id:"gparent",className:"field"}, el("option",{value:""},"（つながない）"),
+    ...sortedGenres().filter(([id]) => !family.has(id)).map(([id,pg]) => el("option",{value:id,selected:id===g.parent}, pg.name)));
+  parentSel.addEventListener("change", async () => {
+    const p = parentSel.value || null;
+    const ok = await putGenre(gid, { ...genres.get(gid), parent:p });
+    if (ok && p){ Sfx.play("heart"); react(gid, "family"); setTimeout(() => react(p, "family"), 300); }
+  });
   const items = el("div",{className:"list"}, ...list.map(([mid,m]) => memoItem(mid,m)));
   const row = el("div",{className:"row"},
     list.length ? el("span",{className:"note"},"メモが残っているジャンルは消せません")
@@ -852,6 +887,7 @@ function genreSheet(gid){
   openSheet(el("h2",{}, el("span",{className:"dot",style:`background:${g.color}`}), g.name, el("span",{className:"meta"},` ${list.length}件`)),
     list.length > 1 ? el("button",{className:"btn primary",type:"button",onclick:()=>aiSheet(gid)},"AIで細かく分ける・整理する") : null,
     el("div",{className:"label"},"名前"), nameIn, el("div",{className:"label"},"色"), sw,
+    el("div",{className:"label"},"線でつなげる相手（親ジャンル）"), parentSel,
     el("div",{className:"label"},"メモ"), list.length ? items : el("div",{className:"empty"},"まだメモがありません。"), row);
 }
 function memoItem(mid,m){
@@ -1044,6 +1080,7 @@ async function runImport(items, report){
   setStatus("", "import");
   const msg = failed ? `${rows.length - failed}件取り込み、${failed}件は保存に失敗しました` : `${rows.length}件を取り込みました${newGenres.length ? `（新しいジャンル ${newGenres.length}個）` : ""}`;
   report(msg); toast(msg);
+  if (!failed){ Sfx.play("party"); setTimeout(() => reactAll("party", 500), 300); }
   userMoved = false; focusGenre = null;
 }
 function importSheet(){
@@ -1075,13 +1112,13 @@ function trashSheet(){
     el("span",{className:"meta"}, `あと${daysLeft(m)}日`),
     el("button",{className:"btn",type:"button",onclick:()=>{ restoreMemo(id); trashSheet(); toast("元に戻しました"); }},"戻す")));
   const emptyRow = el("div",{className:"row"});
-  const emptyBtn = () => emptyRow.replaceChildren(
+  const emptyBtn = () => emptyRow.replaceChildren(...[
     list.length ? el("button",{className:"btn danger",type:"button",onclick:()=>{
       emptyRow.replaceChildren(el("span",{className:"note"},`${list.length}件と添付ファイルを完全に消します。元に戻せません。`),
         el("button",{className:"btn solid-danger",type:"button",onclick:async()=>{ for (const [id] of list) await deleteMemo(id); trashSheet(); toast("ゴミ箱を空にしました"); }},"完全に消す"),
         el("button",{className:"btn",type:"button",onclick:emptyBtn},"やめる"));
     }},"ゴミ箱を空にする") : null,
-    el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる"));
+    el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる")].filter(Boolean));
   emptyBtn();
   openSheet(el("h2",{},"ゴミ箱", el("span",{className:"meta"},` ${list.length}件`)),
     el("div",{className:"note"},`メモの丸を右下の赤いゴミ箱に入れると、ここに${TRASH_DAYS}日間残ってから自動で完全に消えます。`),
@@ -1161,14 +1198,16 @@ function aiSheet(scopeGid){
     if (!plan?.size) return;
     apply.disabled = ask.disabled = true;
     const byName = new Map([...genres.entries()].map(([id,g]) => [g.name, id]));
-    const newRows = [], memoRows = [], touched = new Set();
+    const newRows = [], memoRows = [], touched = new Set(); let kid = 0;
     for (const [id, name] of plan){
       let gid = byName.get(name);
       if (!gid){
         const used = new Set([...genres.values()].map(g => g.color));
-        const color = PALETTE.find(p => !used.has(p)) || PALETTE[genres.size % PALETTE.length];
+        const color = scopeGid && genres.has(scopeGid) ? Ch.familyColor(gColor(scopeGid), kid++)
+          : PALETTE.find(p => !used.has(p)) || PALETTE[genres.size % PALETTE.length];
         gid = "g" + uidGen(); const g = { name, color, createdAt:Date.now() + newRows.length };
-        genres.set(gid, g); byName.set(name, gid); newRows.push({ id:gid, name, color, created_at:new Date(g.createdAt).toISOString() });
+        if (scopeGid && genres.has(scopeGid)) g.parent = scopeGid;
+        genres.set(gid, g); byName.set(name, gid); newRows.push(genreToRow(gid, g));
       }
       const m = memos.get(id); if (!m) continue;
       touched.add(m.genre);
@@ -1176,12 +1215,20 @@ function aiSheet(scopeGid){
     }
     rebuild(); saveCache();
     info.textContent = "保存中…";
-    if (newRows.length){ const { error } = await sb.from("genres").upsert(newRows); if (error) console.error(error); }
+    if (newRows.length){
+      let { error } = await sb.from("genres").upsert(newRows);
+      if (error && newRows.some(r => "parent" in r)){ // database without the parent column yet
+        toast("親子の線を保存するには README の追加SQLを実行してください");
+        ({ error } = await sb.from("genres").upsert(newRows.map(({ parent, ...r }) => r)));
+      }
+      if (error) console.error(error);
+      if (scopeGid) setTimeout(() => { react(scopeGid, "proud"); Sfx.play("birth"); }, 500);
+    }
     const { error } = await sb.from("memos").upsert(memoRows);
     if (error){ info.textContent = "保存できませんでした（通信を確認）"; console.error(error); return; }
     if (dropEmpty.checked){
       const c = countBy();
-      for (const gid of touched) if (!c.get(gid) && genres.has(gid)){ await deleteGenre(gid); if (selectedGenre === gid) selectedGenre = "auto"; }
+      for (const gid of touched) if (!c.get(gid) && genres.has(gid) && gid !== scopeGid && ![...genres.values()].some(g => g.parent === gid)){ await deleteGenre(gid); if (selectedGenre === gid) selectedGenre = "auto"; }
     }
     closeSheet();
     toast(`${memoRows.length}件をまとめ直しました${newRows.length ? `（新しいジャンル ${newRows.length}個）` : ""}`);
@@ -1204,7 +1251,17 @@ function renderDue(){
   $("#dueCount").textContent = "期限 " + n;
   $("#dueBtn").classList.toggle("hot", ms.some(m => dueInfo(m)?.soon));
 }
-$("#q").addEventListener("input", e => { query = e.target.value.trim().toLowerCase(); });
+let searchFxAt = 0;
+$("#q").addEventListener("input", e => {
+  query = e.target.value.trim().toLowerCase();
+  const now = performance.now(); if (!query || now - searchFxAt < 700) return; searchFxAt = now;
+  const hits = new Set([...memos.values()].filter(m => (m.text + " " + (m.title||"") + " " + (m.x?.text||"")).toLowerCase().includes(query)).map(m => m.genre));
+  allHubs().forEach(n => Ch.react(n.ch, hits.has(n.gid) || gName(n.gid).toLowerCase().includes(query) ? "perk" : "meh"));
+  Sfx.play("tick", { args:[hits.size ? 1.4 : .8] });
+});
+const muteBtn = $("#muteBtn");
+function renderMute(){ const m = Sfx.muted; muteBtn.setAttribute("aria-pressed", String(m)); muteBtn.querySelector(".wave").style.display = m ? "none" : ""; muteBtn.querySelector(".x").style.display = m ? "" : "none"; }
+muteBtn.addEventListener("click", () => { Sfx.setMuted(!Sfx.muted); renderMute(); if (!Sfx.muted){ Sfx.play("chirp", { args:[1.2, 3] }); reactAll("laugh", 300); } else reactAll("meh", 300); });
 
 /* ---------- floating graph ---------- */
 const cv = $("#stage"), ctx = cv.getContext("2d");
@@ -1222,22 +1279,42 @@ function getImg(src){
 function resize(){ DPR = Math.min(devicePixelRatio || 1, 2); W = innerWidth; H = innerHeight; cv.width = W*DPR; cv.height = H*DPR; }
 addEventListener("resize", resize);
 
+/* ---------- characters ---------- */
+const Ch = window.Chara, Sfx = Ch.Sfx;
+const TAU = Math.PI * 2;
+const rnd = (a, b) => a + Math.random() * (b - a);
+let charaLive = false;              // births animate only after the first full load
+const hubOf = gid => nodes.get("g:" + gid);
+const chOf = gid => hubOf(gid)?.ch;
+const react = (gid, kind, opt) => { const c = chOf(gid); if (c) Ch.react(c, kind, opt); };
+const allHubs = () => [...nodes.values()].filter(n => n.type === "hub" && n.ch);
+function reactAll(kind, stagger = 150, except){ allHubs().forEach((n, i) => { if (n.gid !== except) setTimeout(() => Ch.react(n.ch, kind), Math.random() * stagger + i * 25); }); }
+const parentOf = gid => { const p = genres.get(gid)?.parent; return p && p !== gid && genres.has(p) ? p : null; };
+
 function rebuild(){
   const c = countBy(), seen = new Set();
-  sortedGenres().forEach(([gid], i) => {
+  sortedGenres().forEach(([gid, g], i) => {
     const k = "g:" + gid; seen.add(k);
     let n = nodes.get(k);
-    if (!n){ const a = i*2.399, r = 120 + i*30; n = { k, type:"hub", gid, x:Math.cos(a)*r, y:Math.sin(a)*r, vx:0, vy:0, ph:Math.random()*6.28 }; nodes.set(k,n); }
-    n.r = 15 + Math.sqrt(c.get(gid)||0) * 3.2;
+    if (!n){
+      const pg = parentOf(gid), p = pg && hubOf(pg);
+      const a = i*2.399, r = 120 + i*30;
+      n = { k, type:"hub", gid, x:p ? p.x + rnd(-80,80) : Math.cos(a)*r, y:p ? p.y + rnd(-80,80) : Math.sin(a)*r, vx:0, vy:0, ph:Math.random()*6.28, bonkAt:0 };
+      n.ch = Ch.create(gid, g.color);
+      nodes.set(k, n);
+      if (charaLive){ Ch.react(n.ch, "birth"); if (pg) setTimeout(() => react(pg, "proud"), 600); }
+    }
+    if (n.ch.color !== g.color) n.ch.color = g.color;
+    n.r = 21 + Math.sqrt(c.get(gid)||0) * 3.4;
   });
   for (const [mid,m] of memos){
     const k = "m:" + mid; seen.add(k);
     let n = nodes.get(k);
     if (!n){ const hub = nodes.get("g:" + m.genre), a = Math.random()*6.28;
-      n = { k, type:"memo", id:mid, x:(hub?.x||0)+Math.cos(a)*40, y:(hub?.y||0)+Math.sin(a)*40, vx:0, vy:0, ph:Math.random()*6.28 }; nodes.set(k,n); }
+      n = { k, type:"memo", id:mid, x:(hub?.x||0)+Math.cos(a)*50, y:(hub?.y||0)+Math.sin(a)*50, vx:0, vy:0, ph:Math.random()*6.28 }; nodes.set(k,n); }
     n.gid = m.genre; n.img = memoImage(m); n.r = n.img ? 17 : 6.5;
     n.label = memoTitle(m).slice(0,14);
-    n.search = (m.text + " " + (m.x?.text||"") + " " + (m.fileName||"") + " " + gName(m.genre)).toLowerCase();
+    n.search = (m.text + " " + (m.title||"") + " " + (m.x?.text||"") + " " + (m.fileName||"") + " " + gName(m.genre)).toLowerCase();
     n.due = dueInfo(m);
   }
   for (const k of [...nodes.keys()]) if (!seen.has(k)) nodes.delete(k);
@@ -1245,7 +1322,44 @@ function rebuild(){
   renderRail(); renderDue();
 }
 
+/* the crowd: chatting, sleeping when left alone, nervous about deadlines */
+let nextChat = 5, nextNervous = 12, lastInput = performance.now(), sleeping = false, pointerS = null;
+function social(ts){
+  if (!sleeping && performance.now() - lastInput > 45000 && allHubs().length){
+    sleeping = true; allHubs().forEach((n, i) => setTimeout(() => { if (sleeping) Ch.react(n.ch, "sleep"); }, i*600 + Math.random()*900));
+  }
+  if (sleeping){ if (Math.random() < .002) Sfx.play("snore", { ambient:true }); return; }
+  if (ts > nextNervous){
+    nextNervous = ts + rnd(9, 16);
+    const soon = [...new Set([...memos.values()].filter(m => dueInfo(m)?.soon).map(m => m.genre))];
+    if (soon.length) react(soon[Math.floor(Math.random()*soon.length)], "nervous");
+  }
+  if (ts < nextChat) return;
+  nextChat = ts + rnd(3.5, 7.5);
+  const hubs = allHubs().filter(n => !n.ch.asleep && n.ch.born >= 1);
+  if (hubs.length < 2) return;
+  const a = hubs[Math.floor(Math.random()*hubs.length)];
+  const fam = hubs.filter(b => b !== a && (parentOf(b.gid) === a.gid || parentOf(a.gid) === b.gid));
+  const others = hubs.filter(b => b !== a).sort((p,q) => Math.hypot(p.x-a.x,p.y-a.y) - Math.hypot(q.x-a.x,q.y-a.y));
+  const b = fam.length && Math.random() < .6 ? fam[Math.floor(Math.random()*fam.length)] : others[Math.floor(Math.random()*Math.min(2, others.length))];
+  Ch.lookAt(a.ch, b.x-a.x, b.y-a.y, 2.5); Ch.react(a.ch, "chat");
+  setTimeout(() => {
+    if (!b.ch) return;
+    Ch.lookAt(b.ch, a.x-b.x, a.y-b.y, 2.2); Ch.react(b.ch, fam.includes(b) ? "family" : "respond");
+    const c3 = others.find(o => o !== b);
+    if (c3 && Math.random() < .3) setTimeout(() => { Ch.lookAt(c3.ch, b.x-c3.x, b.y-c3.y, 1.5); Ch.react(c3.ch, Math.random() < .5 ? "laugh" : "surprised"); }, 500);
+  }, 650);
+}
+function noteInput(){
+  lastInput = performance.now();
+  if (sleeping){ sleeping = false; allHubs().forEach((n, i) => setTimeout(() => Ch.react(n.ch, "wake"), i*90)); Sfx.play("surprise", { args:[1] }); }
+}
+["pointerdown","keydown","wheel"].forEach(ev => addEventListener(ev, noteInput, { capture:true, passive:true }));
+addEventListener("pointermove", e => { pointerS = { x:e.clientX, y:e.clientY }; }, { passive:true });
+
+let lastT = 0;
 function step(t){
+  const dt = Math.min(.05, lastT ? (t - lastT) / 1000 : .016); lastT = t;
   const arr = [...nodes.values()];
   const hubCount = arr.filter(n => n.type === "hub").length;
   for (let i=0;i<arr.length;i++){
@@ -1262,18 +1376,40 @@ function step(t){
       if (a.type === "memo" && b.type === "memo" && a.gid !== b.gid) f *= 2.2;
       const fx = dx/d*f, fy = dy/d*f, wa = a.type === "hub" ? .35 : 1, wb = b.type === "hub" ? .35 : 1;
       a.vx -= fx*wa; a.vy -= fy*wa; b.vx += fx*wb; b.vy += fy*wb;
+      // two characters bump into each other
+      if (both && d < a.r + b.r + 24 && Math.hypot(a.vx-b.vx, a.vy-b.vy) > 2 && t - a.bonkAt > 2500 && t - b.bonkAt > 2500){
+        a.bonkAt = b.bonkAt = t; Ch.react(a.ch, "bonk"); Ch.react(b.ch, "bonk");
+      }
     }
+  }
+  // family ropes: children float at the end of a long line from their parent
+  for (const n of arr){
+    if (n.type !== "hub") continue;
+    const pg = parentOf(n.gid), p = pg && hubOf(pg); if (!p) continue;
+    const dx = p.x-n.x, dy = p.y-n.y, d = Math.hypot(dx,dy) || 1, L = 200 + n.r + p.r, f = (d-L)*0.004;
+    n.vx += dx/d*f; n.vy += dy/d*f; p.vx -= dx/d*f*.4; p.vy -= dy/d*f*.4;
   }
   for (const n of arr){
     if (n.type === "memo"){
       const h = nodes.get("g:" + n.gid);
-      if (h){ const dx = h.x-n.x, dy = h.y-n.y, d = Math.hypot(dx,dy) || 1, L = h.r + 34 + (n.img ? 14 : 0), f = (d-L)*0.012;
+      if (h){ const dx = h.x-n.x, dy = h.y-n.y, d = Math.hypot(dx,dy) || 1, L = h.r*1.2 + 34 + (n.img ? 14 : 0), f = (d-L)*0.012;
         n.vx += dx/d*f; n.vy += dy/d*f; h.vx -= dx/d*f*.05; h.vy -= dy/d*f*.05; }
     } else { const g = hubCount > 1 ? .0009 : .0027; n.vx -= n.x*g; n.vy -= n.y*g; }
     if (!reduceMotion){ n.vx += Math.sin(t*.0007 + n.ph)*.018; n.vy += Math.cos(t*.0006 + n.ph*1.3)*.018; }
     if (n === drag.node){ n.vx = n.vy = 0; continue; }
     n.vx *= .86; n.vy *= .86; n.x += n.vx; n.y += n.vy;
   }
+  // characters: gaze follows the dragged memo, else the pointer when it is close
+  const dragged = drag.node && drag.moved ? drag.node : null;
+  const pw = pointerS ? toW(pointerS.x, pointerS.y) : null;
+  for (const n of arr){
+    if (!n.ch) continue;
+    let look = null;
+    if (dragged && dragged !== n) look = { x:dragged.x - n.x, y:dragged.y - n.y };
+    else if (pw && Math.hypot(pw[0]-n.x, pw[1]-n.y) * cam.s < 260) look = { x:pw[0]-n.x, y:pw[1]-n.y };
+    Ch.update(n.ch, dt, { look, awake:!sleeping });
+  }
+  social(t / 1000);
 }
 function fitTarget(){
   const arr = [...nodes.values()];
@@ -1281,8 +1417,8 @@ function fitTarget(){
   let pool = arr;
   if (focusGenre){ const f = arr.filter(n => n.gid === focusGenre); if (f.length) pool = f; }
   let x0=Infinity,y0=Infinity,x1=-Infinity,y1=-Infinity;
-  for (const n of pool){ x0=Math.min(x0,n.x-n.r); y0=Math.min(y0,n.y-n.r); x1=Math.max(x1,n.x+n.r); y1=Math.max(y1,n.y+n.r); }
-  const topPad = 70, botPad = 200, vw = W-40, vh = Math.max(120, H-topPad-botPad);
+  for (const n of pool){ const rr = n.type === "hub" ? n.r*1.6 : n.r; x0=Math.min(x0,n.x-rr); y0=Math.min(y0,n.y-rr); x1=Math.max(x1,n.x+rr); y1=Math.max(y1,n.y+rr); }
+  const topPad = 80, botPad = 200, vw = W-40, vh = Math.max(120, H-topPad-botPad);
   cam.ts = Math.max(.25, Math.min(vw/Math.max(80,x1-x0+60), vh/Math.max(80,y1-y0+60), focusGenre ? 2.2 : 1.6));
   cam.tx = (x0+x1)/2; cam.ty = (y0+y1)/2 - ((topPad-botPad)/2)/cam.ts;
 }
@@ -1292,12 +1428,28 @@ function draw(t){
   const hasQ = query.length > 0;
   const lit = n => hasQ ? (n.type === "memo" ? n.search.includes(query) : gName(n.gid).toLowerCase().includes(query))
                         : (selectedGenre === "auto" || n.gid === selectedGenre);
+  // family ropes
+  for (const n of nodes.values()){
+    if (n.type !== "hub") continue;
+    const pg = parentOf(n.gid), p = pg && hubOf(pg); if (!p) continue;
+    const [ax,ay] = toS(n.x,n.y), [bx,by] = toS(p.x,p.y), len = Math.hypot(bx-ax, by-ay) || 1;
+    const sway = reduceMotion ? 0 : Math.sin(t*.0014 + n.ph) * len * .07;
+    const cx = (ax+bx)/2 - (by-ay)/len*sway, cy = (ay+by)/2 + (bx-ax)/len*sway + len*.08;
+    const gr = ctx.createLinearGradient(ax,ay,bx,by); gr.addColorStop(0, gColor(n.gid)); gr.addColorStop(1, gColor(pg));
+    ctx.globalAlpha = lit(n) || lit(p) ? .8 : .25; ctx.strokeStyle = gr; ctx.lineWidth = Math.max(2, 4*cam.s); ctx.lineCap = "round";
+    ctx.beginPath(); ctx.moveTo(ax,ay); ctx.quadraticCurveTo(cx,cy,bx,by); ctx.stroke();
+    for (const off of [0, .5]){
+      const k = (t*.00022 + n.ph + off) % 1, q = 1-k;
+      ctx.fillStyle = "#fff"; ctx.globalAlpha *= .9;
+      ctx.beginPath(); ctx.arc(q*q*ax + 2*q*k*cx + k*k*bx, q*q*ay + 2*q*k*cy + k*k*by, Math.max(1.8, 3*cam.s), 0, TAU); ctx.fill();
+    }
+  }
   ctx.lineWidth = 1;
   for (const n of nodes.values()){
     if (n.type !== "memo") continue;
     const h = nodes.get("g:" + n.gid); if (!h) continue;
     const [ax,ay] = toS(n.x,n.y), [bx,by] = toS(h.x,h.y);
-    ctx.globalAlpha = lit(n) ? .35 : .08; ctx.strokeStyle = gColor(n.gid);
+    ctx.globalAlpha = lit(n) ? .35 : .08; ctx.strokeStyle = gColor(n.gid); ctx.lineWidth = 1;
     ctx.beginPath(); ctx.moveTo(ax,ay); ctx.lineTo(bx,by); ctx.stroke();
   }
   for (const n of nodes.values()){
@@ -1309,18 +1461,18 @@ function draw(t){
     if (n.due && !n.due.past && on){
       const pulse = reduceMotion ? .5 : (Math.sin(t*.004 + n.ph)+1)/2;
       ctx.strokeStyle = n.due.soon ? "#ffb547" : "rgba(255,181,71,.55)"; ctx.lineWidth = 1.5;
-      ctx.beginPath(); ctx.arc(x,y,r + 4 + pulse*4*(n.due.soon ? 1 : .4),0,6.283); ctx.stroke();
+      ctx.beginPath(); ctx.arc(x,y,r + 4 + pulse*4*(n.due.soon ? 1 : .4),0,TAU); ctx.stroke();
     }
     const im = n.img ? getImg(n.img) : null;
     if (im){
-      ctx.save(); ctx.beginPath(); ctx.arc(x,y,r,0,6.283); ctx.clip();
+      ctx.save(); ctx.beginPath(); ctx.arc(x,y,r,0,TAU); ctx.clip();
       const s = Math.max(2*r/im.naturalWidth, 2*r/im.naturalHeight), iw = im.naturalWidth*s, ih = im.naturalHeight*s;
       ctx.drawImage(im, x-iw/2, y-ih/2, iw, ih); ctx.restore();
-      ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x,y,r,0,6.283); ctx.stroke();
+      ctx.strokeStyle = col; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(x,y,r,0,TAU); ctx.stroke();
     } else {
       ctx.shadowColor = col; ctx.shadowBlur = on ? 10 : 0;
       ctx.fillStyle = n.due?.past ? "#6b7083" : col;
-      ctx.beginPath(); ctx.arc(x,y,Math.max(2.5,r),0,6.283); ctx.fill(); ctx.shadowBlur = 0;
+      ctx.beginPath(); ctx.arc(x,y,Math.max(2.5,r),0,TAU); ctx.fill(); ctx.shadowBlur = 0;
     }
     if (n.label && on && (cam.s > 1.05 || hasQ) && r > 3){
       ctx.font = `500 ${Math.min(13, 11*cam.s)}px "Zen Maru Gothic", system-ui, sans-serif`;
@@ -1328,26 +1480,25 @@ function draw(t){
       ctx.fillText(n.label, x, y + r + 4);
     }
   }
-  // drop target while dragging a memo
   if (drag.target && drag.node){
-    const [x,y] = toS(drag.target.x, drag.target.y), [mx,my] = toS(drag.node.x, drag.node.y), r = drag.target.r*cam.s;
+    const [x,y] = toS(drag.target.x, drag.target.y), [mx,my] = toS(drag.node.x, drag.node.y), r = drag.target.r*cam.s*1.3;
     ctx.globalAlpha = 1; ctx.setLineDash([5,5]); ctx.lineWidth = 2; ctx.strokeStyle = "#ffffff";
     ctx.beginPath(); ctx.moveTo(mx,my); ctx.lineTo(x,y); ctx.stroke();
-    ctx.beginPath(); ctx.arc(x,y,r + 12 + (reduceMotion ? 0 : Math.sin(t*.01)*3),0,6.283); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x,y,r + 12 + (reduceMotion ? 0 : Math.sin(t*.01)*3),0,TAU); ctx.stroke();
     ctx.setLineDash([]);
   }
-  for (const n of nodes.values()){
-    if (n.type !== "hub") continue;
-    const [x,y] = toS(n.x,n.y), r = n.r*cam.s, col = gColor(n.gid);
-    ctx.globalAlpha = lit(n) || (!hasQ && selectedGenre === "auto") || drag.target === n ? 1 : .3;
-    const grd = ctx.createRadialGradient(x,y,r*.2,x,y,r*2.4);
-    grd.addColorStop(0, col + "55"); grd.addColorStop(1, col + "00");
-    ctx.fillStyle = grd; ctx.beginPath(); ctx.arc(x,y,r*2.4,0,6.283); ctx.fill();
-    ctx.fillStyle = col; ctx.beginPath(); ctx.arc(x,y,r,0,6.283); ctx.fill();
+  // characters on top, nearer the bottom drawn last so overlaps look right
+  const hubs = [...nodes.values()].filter(n => n.type === "hub").sort((a,b) => a.y - b.y);
+  for (const n of hubs){
+    const [x,y] = toS(n.x,n.y), r = n.r*cam.s;
+    if (x < -250 || y < -250 || x > W+250 || y > H+250) continue;
+    ctx.globalAlpha = lit(n) || (!hasQ && selectedGenre === "auto") || drag.target === n ? 1 : .35;
+    Ch.draw(ctx, n.ch, x, y, r);
+    const ly = y + Ch.bodyBottom(n.ch, r) + 8;
     ctx.font = `700 ${Math.max(12, Math.min(16, 14*cam.s))}px "Zen Maru Gothic", system-ui, sans-serif`;
     ctx.textAlign = "center"; ctx.textBaseline = "top";
-    ctx.lineWidth = 4; ctx.strokeStyle = "rgba(16,18,26,.85)"; ctx.strokeText(gName(n.gid), x, y + r + 6);
-    ctx.fillStyle = "#f2f3f8"; ctx.fillText(gName(n.gid), x, y + r + 6);
+    ctx.lineWidth = 4; ctx.strokeStyle = "rgba(16,18,26,.85)"; ctx.strokeText(gName(n.gid), x, ly);
+    ctx.fillStyle = "#f2f3f8"; ctx.fillText(gName(n.gid), x, ly);
   }
   ctx.globalAlpha = 1;
 }
@@ -1359,60 +1510,103 @@ function loop(t){
 }
 
 const pts = new Map();
-const drag = { node:null, moved:false, sx:0, sy:0, startCam:null, pinch:null };
+const drag = { node:null, moved:false, sx:0, sy:0, startCam:null, pinch:null, target:null, prevTarget:null, overTrash:false, last:null, shakeAcc:0 };
 const toW = (sx,sy) => [(sx-W/2)/cam.s + cam.x, (sy-H/2)/cam.s + cam.y];
 function hit(sx,sy){
   const [wx,wy] = toW(sx,sy); let best = null, bd = Infinity;
-  for (const n of nodes.values()){ const d = Math.hypot(n.x-wx, n.y-wy); if (d < Math.max(n.r, 14/cam.s) && d < bd){ bd = d; best = n; } }
+  for (const n of nodes.values()){
+    const rr = n.type === "hub" ? n.r * 1.15 : Math.max(n.r, 14/cam.s);
+    const d = Math.hypot(n.x-wx, n.y-wy); if (d < rr && d < bd){ bd = d; best = n; }
+  }
   return best;
 }
 function lockCam(){ userMoved = true; focusGenre = null; cam.tx = cam.x; cam.ty = cam.y; cam.ts = cam.s; }
 cv.addEventListener("pointerdown", e => {
   cv.setPointerCapture(e.pointerId); pts.set(e.pointerId, { x:e.clientX, y:e.clientY });
-  if (pts.size === 1){ drag.node = hit(e.clientX,e.clientY); drag.moved = false; drag.sx = e.clientX; drag.sy = e.clientY; drag.startCam = { x:cam.x, y:cam.y }; }
+  if (pts.size === 1){ drag.node = hit(e.clientX,e.clientY); drag.moved = false; drag.sx = e.clientX; drag.sy = e.clientY; drag.startCam = { x:cam.x, y:cam.y }; drag.last = { x:e.clientX, y:e.clientY }; drag.shakeAcc = 0; }
   else if (pts.size === 2){ drag.node = null; drag.moved = true; lockCam(); const [a,b] = [...pts.values()]; drag.pinch = { d:Math.hypot(a.x-b.x,a.y-b.y), s:cam.s }; }
 });
+const trashEl = $("#trash");
+function startNodeDrag(n){
+  Sfx.play("squish");
+  if (n.type === "memo"){ react(n.gid, "worried"); }
+  else Ch.react(n.ch, "grabbed");
+}
 cv.addEventListener("pointermove", e => {
   if (!pts.has(e.pointerId)) return;
   pts.set(e.pointerId, { x:e.clientX, y:e.clientY });
-  if (pts.size === 2 && drag.pinch){ const [a,b] = [...pts.values()]; cam.s = cam.ts = Math.min(4, Math.max(.2, drag.pinch.s * Math.hypot(a.x-b.x,a.y-b.y) / drag.pinch.d)); return; }
+  if (pts.size === 2 && drag.pinch){
+    const [a,b] = [...pts.values()]; const s = Math.min(4, Math.max(.2, drag.pinch.s * Math.hypot(a.x-b.x,a.y-b.y) / drag.pinch.d));
+    zoomFx(Math.abs(s - cam.s) * 900); cam.s = cam.ts = s; return;
+  }
   const dx = e.clientX-drag.sx, dy = e.clientY-drag.sy;
-  if (!drag.moved && Math.hypot(dx,dy) > 6){ drag.moved = true; if (!drag.node){ lockCam(); cv.classList.add("dragging"); } }
+  if (!drag.moved && Math.hypot(dx,dy) > 6){ drag.moved = true; if (!drag.node){ lockCam(); cv.classList.add("dragging"); } else startNodeDrag(drag.node); }
   if (!drag.moved) return;
   if (drag.node){
     const [wx,wy] = toW(e.clientX,e.clientY); drag.node.x = wx; drag.node.y = wy;
+    if (drag.node.type === "hub"){
+      drag.shakeAcc = drag.shakeAcc * .92 + Math.hypot(e.clientX - drag.last.x, e.clientY - drag.last.y);
+      if (drag.shakeAcc > 260 && drag.node.ch.emo !== "dizzy"){ Ch.react(drag.node.ch, "dizzy"); drag.shakeAcc = 0; }
+    }
     if (drag.node.type === "memo"){
       if (trashEl.hidden){ const dock = document.querySelector(".dock").getBoundingClientRect(); trashEl.style.bottom = (innerHeight - dock.top + 14) + "px"; trashEl.hidden = false; }
       const tr = trashEl.getBoundingClientRect();
-      drag.overTrash = Math.hypot(e.clientX - (tr.left + tr.width/2), e.clientY - (tr.top + tr.height/2)) < 52;
-      trashEl.classList.toggle("hot", drag.overTrash);
-      // nearest other genre hub within reach
+      const over = Math.hypot(e.clientX - (tr.left + tr.width/2), e.clientY - (tr.top + tr.height/2)) < 52;
+      if (over && !drag.overTrash){ Sfx.play("tick"); react(drag.node.gid, "scared"); }
+      drag.overTrash = over;
+      trashEl.classList.toggle("hot", over);
       drag.target = null;
-      if (!drag.overTrash){
+      if (!over){
         let best = Infinity;
         for (const n of nodes.values()){
           if (n.type !== "hub" || n.gid === drag.node.gid) continue;
           const [sx,sy] = [(n.x-cam.x)*cam.s + W/2, (n.y-cam.y)*cam.s + H/2];
           const d = Math.hypot(e.clientX - sx, e.clientY - sy);
-          if (d < n.r*cam.s + 44 && d < best){ best = d; drag.target = n; }
+          if (d < n.r*cam.s*1.2 + 44 && d < best){ best = d; drag.target = n; }
         }
+      }
+      if (drag.target !== drag.prevTarget){
+        if (drag.prevTarget?.ch) Ch.react(drag.prevTarget.ch, "unwelcome");
+        if (drag.target?.ch){ Ch.react(drag.target.ch, "welcome"); }
+        drag.prevTarget = drag.target;
       }
     }
   }
   else { cam.x = cam.tx = drag.startCam.x - dx/cam.s; cam.y = cam.ty = drag.startCam.y - dy/cam.s; }
+  drag.last = { x:e.clientX, y:e.clientY };
 });
-const trashEl = $("#trash");
 function endNodeDrag(apply){
   const n = drag.node;
-  if (apply && n?.type === "memo" && drag.moved){
-    if (drag.overTrash) trashMemo(n.id);
+  if (apply && n && drag.moved){
+    if (n.type === "hub") Ch.react(n.ch, "relief");
+    else if (drag.overTrash) trashMemo(n.id);
     else if (drag.target){
       const m = memos.get(n.id), gid = drag.target.gid;
-      if (m && m.genre !== gid){ putMemo(n.id, { ...m, genre:gid }); toast(`「${gName(gid)}」に移しました`, "元に戻す", () => { const cur = memos.get(n.id); if (cur) putMemo(n.id, { ...cur, genre:m.genre }); }); }
-    }
+      if (m && m.genre !== gid){
+        Sfx.play("whoosh"); react(gid, "receive"); react(m.genre, "lose");
+        putMemo(n.id, { ...m, genre:gid });
+        toast(`「${gName(gid)}」に移しました`, "元に戻す", () => { const cur = memos.get(n.id); if (cur){ putMemo(n.id, { ...cur, genre:m.genre }); react(m.genre, "welcomeBack"); } });
+      }
+    } else { Sfx.play("plop"); if (n.type === "memo") react(n.gid, "relief"); }
   }
-  drag.target = null; drag.overTrash = false;
+  drag.target = drag.prevTarget = null; drag.overTrash = false;
   trashEl.hidden = true; trashEl.classList.remove("hot");
+}
+function tapAt(e){
+  const n = hit(e.clientX,e.clientY);
+  if (n?.type === "memo"){
+    const h = hubOf(n.gid); if (h?.ch){ Ch.lookAt(h.ch, n.x-h.x, n.y-h.y, 1.5); Ch.react(h.ch, "nod"); }
+    Sfx.play("boop", { args:[h?.ch?.voice || 1] }); memoSheet(n.id);
+  } else if (n?.type === "hub"){
+    const [wx] = toW(e.clientX, e.clientY);
+    Ch.react(n.ch, "tap", { dx:wx - n.x });
+    setTimeout(() => genreSheet(n.gid), 420);
+  } else {
+    const [wx,wy] = toW(e.clientX, e.clientY);
+    allHubs().forEach(h => Ch.lookAt(h.ch, wx-h.x, wy-h.y, 1.3));
+    Sfx.play("tick");
+    if (selectedGenre !== "auto" || focusGenre){ selectedGenre = "auto"; focusGenre = null; renderRail(); }
+  }
 }
 const end = e => {
   if (!pts.has(e.pointerId)) return;
@@ -1420,26 +1614,45 @@ const end = e => {
   if (pts.size < 2) drag.pinch = null;
   if (pts.size === 0){
     cv.classList.remove("dragging");
-    if (!drag.moved && e.type === "pointerup"){
-      const n = hit(e.clientX,e.clientY);
-      if (n?.type === "memo") memoSheet(n.id);
-      else if (n?.type === "hub") genreSheet(n.gid);
-      else if (selectedGenre !== "auto" || focusGenre){ selectedGenre = "auto"; focusGenre = null; renderRail(); }
-    }
+    if (!drag.moved && e.type === "pointerup") tapAt(e);
     endNodeDrag(e.type === "pointerup");
     drag.node = null;
   }
 };
 cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+let zoomAcc = 0, zoomAt = 0;
+function zoomFx(amount){
+  const now = performance.now(); if (now - zoomAt > 1200) zoomAcc = 0; zoomAt = now; zoomAcc += amount;
+  if (zoomAcc > 900){ zoomAcc = -2000; reactAll("dizzy", 300); }
+}
 cv.addEventListener("wheel", e => {
-  e.preventDefault(); lockCam();
+  e.preventDefault(); lockCam(); zoomFx(Math.abs(e.deltaY));
   const [wx,wy] = toW(e.clientX,e.clientY);
   const s = Math.min(4, Math.max(.2, cam.s * Math.exp(-e.deltaY*.0015)));
   cam.s = cam.ts = s; cam.x = cam.tx = wx - (e.clientX-W/2)/s; cam.y = cam.ty = wy - (e.clientY-H/2)/s;
 }, { passive:false });
-cv.addEventListener("dblclick", () => { userMoved = false; focusGenre = null; });
+cv.addEventListener("dblclick", () => {
+  userMoved = false; focusGenre = null;
+  allHubs().sort((a,b) => a.x - b.x).forEach((n, i) => setTimeout(() => Ch.react(n.ch, "hop", { v:2.6 }), i*90));
+});
 
 if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+/* 行きたいワールド -> blue, tied to the VRChat family (once per account) */
+async function worldBlue(){
+  const key = "fuyo-world-blue-" + uid; if (!uid || store.get(key)) return;
+  const all = [...genres.entries()];
+  const w = all.find(([,g]) => /行きたいワールド/.test(g.name)) || all.find(([,g]) => /ワールド/.test(g.name));
+  if (!w){ return; }
+  const c = countBy();
+  const vrc = all.filter(([id,g]) => id !== w[0] && /vrchat|vrc/i.test(g.name) && !/ワールド/.test(g.name)).sort((a,b) => (c.get(b[0])||0) - (c.get(a[0])||0))[0];
+  const ok = await putGenre(w[0], { ...w[1], color:"#3d8bff", ...(vrc ? { parent:vrc[0] } : {}) });
+  if (!ok) return;
+  store.set(key, true);
+  react(w[0], "dressup");
+  if (vrc){ setTimeout(() => { react(vrc[0], "family"); Sfx.play("heart"); }, 700); }
+  else toast(`「${w[1].name}」を青にしました。ジャンルを開くとVRChatのジャンルと線でつなげられます`);
+}
+renderMute();
 resize(); rebuild(); requestAnimationFrame(loop);
 boot();
 }

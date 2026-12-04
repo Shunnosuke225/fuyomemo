@@ -25,6 +25,8 @@ create table if not exists public.memos (
 -- 追加の列（タイトル、ゴミ箱）。あとから実行しても大丈夫
 alter table public.memos add column if not exists title text;
 alter table public.memos add column if not exists deleted_at timestamptz;
+-- ジャンルの親子（細分化したジャンルを線でつなぐ）
+alter table public.genres add column if not exists parent text;
 
 create table if not exists public.settings (
   user_id uuid primary key default auth.uid() references auth.users on delete cascade,

@@ -847,20 +847,6 @@ function memoSheet(id){
     dlActions.append(el("button",{className:"btn",type:"button",onclick:()=>{ putMemo(id,{...memos.get(id),deadline:null}); memoSheet(id); }},"期限を外す"));
   }
   kids.push(el("div",{className:"label"}, m.deadline ? "期限 " + dueLabel(m) : "期限（なし）"), dlRow, dlActions);
-
-  const gRow = el("div",{className:"row"});
-  for (const [gid,g] of sortedGenres()) gRow.append(el("button",{className:"chip",type:"button",style:`--c:${g.color}`,"aria-pressed":String(gid===m.genre),
-    onclick:()=>{ const from = memos.get(id).genre; if (from !== gid){ Sfx.play("whoosh"); react(from, "lose"); react(gid, "receive"); } putMemo(id,{...memos.get(id),genre:gid}); memoSheet(id); }}, el("span",{className:"dot"}), g.name));
-  kids.push(el("div",{className:"label"},"ジャンルを変える"), gRow);
-
-  const delRow = el("div",{className:"row"});
-  const bottom = () => {
-    delRow.replaceChildren(...[
-      el("button",{className:"btn danger",type:"button",onclick:()=>{ closeSheet(); trashMemo(id); }},"ゴミ箱に入れる"),
-      settings.geminiKey ? el("button",{className:"btn",type:"button",onclick:async e=>{ e.currentTarget.disabled = true; await enrich(id,{autoGenre:true,allowDeadline:true,manual:true}); memoSheet(id); }},"Geminiで整理し直す") : null,
-      el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる")].filter(Boolean));
-  };
-  bottom(); kids.push(delRow);
   openSheet(...kids);
 }
 

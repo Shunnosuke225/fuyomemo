@@ -63,14 +63,18 @@ function create(gid, color){
   const persona = pickS(r, Object.keys(PERSONAS));
   const P = PERSONAS[persona];
   const face = {
-    eye: pickS(r, ["dot","dot","white","oval","lash","tall"]),
+    eye: "dot",
     mouth: pickS(r, ["smile","grin","small","cat","toothy","smile"]),
-    gap: .27 + r() * .14, eyeY: -.2 + r() * .14, eyeR: .1 + r() * .06,
+    // black eyes with a white highlight; personality comes from size and placement
+    gap: .2 + r() * .2, eyeY: -.3 + r() * .26, eyeR: .09 + r() * .1,
+    eyeAsp: pickS(r, [1, 1, 1.18, 1.35, 1.55, .85]), hl: .26 + r() * .16, hl2: r() < .45, odd: r() < .15 ? 1.18 + r() * .15 : 1,
     cheeks: r() < .5, brows: r() < .3, body: pickS(r, Object.keys(BODY)), wob: .7 + r() * .8, tilt: (r() - .5) * .12,
   };
   if (persona === "grumpy"){ face.brows = true; face.mouth = "flat"; }
-  if (persona === "sleepy") face.eye = "half";
-  if (persona === "cool" && r() < .6) face.eye = "half";
+  if (persona === "sleepy"){ face.eye = "half"; face.eyeY = Math.max(face.eyeY, -.12); }
+  if (persona === "cool") face.eyeAsp = Math.min(face.eyeAsp, 1);
+  if (persona === "silly" && face.odd === 1) face.odd = 1.25;
+  if (persona === "dreamy" || persona === "shy"){ face.eyeR = Math.max(face.eyeR, .13); face.hl2 = true; }
   if (persona === "shy") face.cheeks = true;
   if (persona === "genki" && r() < .5) face.mouth = "grin";
   return { gid, color, persona, P, face, voice:P.voice * (.85 + r() * .3),
@@ -329,7 +333,7 @@ function faceParts(c){
     case "thinking": mouth = "flat"; brows = "up"; break;
     case "sing": eyes = "arc"; mouth = Math.sin(c.t * 10) > 0 ? "o" : "small"; break;
   }
-  if (c.blink > .5 && ["dot","oval","lash","tall","white","half","sparkle","sad"].includes(eyes)) eyes = "closed";
+  if (c.blink > .5 && ["dot","half","sparkle","sad","wide"].includes(eyes)) eyes = "closed";
   if (c.chomp > 0) mouth = Math.floor(c.chomp * 9) % 2 ? "open" : "flat";
   else if (c.talk > 0) mouth = Math.floor(c.talk * 12) % 2 ? "o" : "small";
   return { eyes, mouth, brows, cheeks, extra };
@@ -341,21 +345,23 @@ function heartPath(ctx, x, y, s){
 }
 function drawEye(ctx, kind, x, y, er, lx, ly, side, c){
   ctx.fillStyle = INK; ctx.strokeStyle = INK; ctx.lineCap = "round"; ctx.lineWidth = Math.max(1.4, er * .5);
-  const dot = (rx, ry) => { ctx.beginPath(); ctx.ellipse(x + lx * er * .5, y + ly * er * .4, rx, ry, 0, 0, TAU); ctx.fill();
-    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(x + lx * er * .5 - rx * .35, y + ly * er * .4 - ry * .4, Math.max(.8, rx * .32), 0, TAU); ctx.fill(); ctx.fillStyle = INK; };
+  const f = c.face, asp = f.eyeAsp || 1, hl = f.hl || .3;
+  // black eye that looks around a little, with a white highlight (and maybe a tiny second one)
+  const dot = (rx, ry, big = 1) => {
+    const cx = x + lx * er * .35, cy = y + ly * er * .3;
+    ctx.fillStyle = INK; ctx.beginPath(); ctx.ellipse(cx, cy, rx, ry, 0, 0, TAU); ctx.fill();
+    ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.ellipse(cx - rx * .32, cy - ry * .36, Math.max(.9, rx * hl * big), Math.max(.9, rx * hl * big * 1.05), -.5, 0, TAU); ctx.fill();
+    if (f.hl2 && rx > 3){ ctx.beginPath(); ctx.arc(cx + rx * .34, cy + ry * .38, Math.max(.6, rx * hl * .42), 0, TAU); ctx.fill(); }
+    ctx.fillStyle = INK;
+  };
   switch (kind){
-    case "dot": dot(er, er); break;
-    case "oval": dot(er * .8, er * 1.25); break;
-    case "tall": dot(er * .65, er * 1.5); break;
-    case "lash": dot(er, er); ctx.beginPath(); ctx.moveTo(x + side * er * .8, y - er * .7); ctx.lineTo(x + side * er * 1.5, y - er * 1.3); ctx.stroke(); break;
-    case "white": case "wide": {
-      const wr = kind === "wide" ? er * 1.7 : er * 1.4;
-      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(x, y, wr, 0, TAU); ctx.fill(); ctx.lineWidth = Math.max(1, er * .25); ctx.stroke();
-      ctx.fillStyle = INK; ctx.beginPath(); ctx.arc(x + lx * wr * .45, y + ly * wr * .4, kind === "wide" ? er * .55 : er * .8, 0, TAU); ctx.fill();
-      ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(x + lx * wr * .45 - er * .25, y + ly * wr * .4 - er * .25, er * .22, 0, TAU); ctx.fill();
-      break;
+    case "dot": dot(er, er * asp); break;
+    case "wide": dot(er * 1.3, er * 1.3 * Math.max(1, asp), 1.25); break;
+    case "half": {
+      ctx.save(); ctx.beginPath(); ctx.rect(x - er * 3, y - er * asp * .05, er * 6, er * asp * 3); ctx.clip();
+      dot(er, er * asp); ctx.restore();
+      ctx.beginPath(); ctx.moveTo(x - er * 1.25, y - er * asp * .05); ctx.lineTo(x + er * 1.25, y - er * asp * .05); ctx.stroke(); break;
     }
-    case "half": ctx.beginPath(); ctx.arc(x + lx * er * .4, y, er, 0, Math.PI); ctx.closePath(); ctx.fill(); ctx.beginPath(); ctx.moveTo(x - er * 1.2, y); ctx.lineTo(x + er * 1.2, y); ctx.stroke(); break;
     case "closed": case "line": ctx.beginPath(); ctx.moveTo(x - er, y + er * .2); ctx.quadraticCurveTo(x, y + er * .7, x + er, y + er * .2); ctx.stroke(); break;
     case "arc": ctx.beginPath(); ctx.moveTo(x - er * 1.1, y + er * .4); ctx.quadraticCurveTo(x, y - er * 1.1, x + er * 1.1, y + er * .4); ctx.stroke(); break;
     case "squint": ctx.beginPath(); ctx.moveTo(x - side * er * 1.1, y - er * .8); ctx.lineTo(x + side * er * .9, y); ctx.lineTo(x - side * er * 1.1, y + er * .8); ctx.stroke(); break;
@@ -364,11 +370,11 @@ function drawEye(ctx, kind, x, y, er, lx, ly, side, c){
       ctx.fillStyle = "#fff"; ctx.beginPath(); ctx.arc(x - er * .4, y - er * .45, er * .45, 0, TAU); ctx.fill();
       ctx.beginPath(); ctx.arc(x + er * .45, y + er * .45, er * .22, 0, TAU); ctx.fill(); break;
     }
-    case "sad": dot(er * .9, er * .9); break;
+    case "sad": dot(er * .9, er * .9 * asp, 1.2); break;
     case "cry": ctx.beginPath(); ctx.moveTo(x - er, y - er * .2); ctx.quadraticCurveTo(x, y + er * .8, x + er, y - er * .2); ctx.stroke(); break;
     case "heart": ctx.fillStyle = "#ff3d7f"; heartPath(ctx, x, y + er * .2, er * 1.5); ctx.fill(); break;
     case "x": ctx.beginPath(); ctx.moveTo(x - er, y - er); ctx.lineTo(x + er, y + er); ctx.moveTo(x + er, y - er); ctx.lineTo(x - er, y + er); ctx.stroke(); break;
-    case "wink": if (side < 0) drawEye(ctx, "arc", x, y, er, lx, ly, side, c); else dot(er, er); break;
+    case "wink": if (side < 0) drawEye(ctx, "arc", x, y, er, lx, ly, side, c); else dot(er, er * asp); break;
   }
 }
 function drawMouth(ctx, kind, x, y, R){
@@ -409,7 +415,7 @@ function drawFace(ctx, c, R){
   // cheeks
   if (p.cheeks){ ctx.fillStyle = `rgba(255,105,150,${p.cheeks})`;
     for (const s of [-1, 1]){ ctx.beginPath(); ctx.ellipse(fx + s * ex * 1.35, ey + R * .24, R * .13, R * .08, 0, 0, TAU); ctx.fill(); } }
-  for (const s of [-1, 1]) drawEye(ctx, p.eyes, fx + s * ex, ey, er, lx, ly, s, c);
+  for (const s of [-1, 1]) drawEye(ctx, p.eyes, fx + s * ex, ey, er * (s > 0 ? f.odd || 1 : 1), lx, ly, s, c);
   // brows
   if (p.brows){
     ctx.strokeStyle = INK; ctx.lineWidth = Math.max(1.5, R * .07); ctx.lineCap = "round";

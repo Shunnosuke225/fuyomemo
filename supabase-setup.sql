@@ -32,6 +32,10 @@ alter table public.genres   enable row level security;
 alter table public.memos    enable row level security;
 alter table public.settings enable row level security;
 
+-- ログインした人にテーブルの操作を許可（どの行かは下のポリシーで本人分だけに絞る）
+grant usage on schema public to authenticated;
+grant select, insert, update, delete on public.genres, public.memos, public.settings to authenticated;
+
 -- 自分の行だけ読み書きできる
 drop policy if exists "own genres" on public.genres;
 create policy "own genres" on public.genres for all to authenticated

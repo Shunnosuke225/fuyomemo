@@ -121,7 +121,14 @@ img.full{border-radius:12px;max-height:55vh;object-fit:contain;background:var(--
 .item .d.soon{color:var(--warn)}
 .item .d.past{color:var(--fg-dim);text-decoration:line-through}
 .note,.empty{color:var(--fg-dim);font-size:13px;line-height:1.7}
-.toast{position:fixed;z-index:20;left:50%;bottom:calc(160px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--fg);color:var(--ink);padding:8px 16px;border-radius:999px;font-size:13px;max-width:90vw;text-align:center}
+.toast{position:fixed;z-index:20;left:50%;bottom:calc(160px + env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--fg);color:var(--ink);padding:8px 16px;border-radius:999px;font-size:13px;max-width:90vw;text-align:center;display:flex;align-items:center;gap:10px}
+.toast button{border:0;background:none;color:#2a4fb8;font-weight:700;cursor:pointer;padding:4px;font-size:13px}
+.trash{position:fixed;z-index:5;right:max(18px,env(safe-area-inset-right,0px));width:64px;height:64px;border-radius:50%;display:grid;place-items:center;
+  background:#e8384f;color:#fff;box-shadow:0 6px 24px rgba(232,56,79,.45);pointer-events:none;transition:transform .15s,box-shadow .15s;animation:pop .18s ease-out}
+.trash.hot{transform:scale(1.25);box-shadow:0 0 0 8px rgba(232,56,79,.25),0 6px 30px rgba(232,56,79,.7)}
+@keyframes pop{from{transform:scale(.4);opacity:0}}
+.title-in{font-size:17px;font-weight:700;background:transparent;border:1px solid transparent;border-radius:10px;padding:6px 8px;margin:-6px -8px;width:calc(100% + 16px)}
+.title-in:hover,.title-in:focus{border-color:var(--line);background:var(--ink-3);outline:none}
 
 .gate{position:fixed;inset:0;z-index:30;display:grid;place-items:center;padding:24px max(16px,env(safe-area-inset-left,0px));
   background:radial-gradient(90% 70% at 50% 30%,#1b2033 0%,var(--ink) 70%)}
@@ -171,6 +178,9 @@ img.full{border-radius:12px;max-height:55vh;object-fit:contain;background:var(--
     </div>
   </div>
 </div>
+<div id="trash" class="trash" hidden aria-hidden="true">
+  <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>
+</div>
 <div id="layer"></div>
 
 <!-- first-run: connect Supabase -->
@@ -217,7 +227,8 @@ const store = { get(k){ try { return JSON.parse(localStorage.getItem(k)); } catc
 
 /* ---------- state ---------- */
 let sb = null, uid = null, userEmail = "";
-let genres = new Map(), memos = new Map();
+let genres = new Map(), memos = new Map(), trash = new Map();
+const TRASH_DAYS = 7;
 let settings = { geminiKey:"", geminiModel:"" };
 let workingModel = null;
 let selectedGenre = "auto";
@@ -230,7 +241,11 @@ const xCache = new Map();      // tweet id -> Promise<x|null>
 const statusEl = $("#status");
 let statusOwner = null;
 function setStatus(t, owner = "x"){ if (!t && statusOwner !== owner) return; statusOwner = t ? owner : null; statusEl.textContent = t || ""; statusEl.hidden = !t; }
-function toast(t){ const n = el("div",{className:"toast",role:"status"},t); document.body.append(n); setTimeout(()=>n.remove(), 2600); }
+function toast(t, action, fn){
+  document.querySelectorAll(".toast").forEach(n => n.remove());
+  const n = el("div",{className:"toast",role:"status"}, t, action ? el("button",{type:"button",onclick:()=>{ n.remove(); fn(); }}, action) : null);
+  document.body.append(n); setTimeout(() => n.remove(), action ? 5000 : 2600);
+}
 const uidGen = () => Date.now().toString(36) + Math.random().toString(36).slice(2,7);
 const countBy = () => { const c = new Map(); for (const m of memos.values()) c.set(m.genre,(c.get(m.genre)||0)+1); return c; };
 const sortedGenres = () => { const c = countBy(); return [...genres.entries()].sort((a,b)=>(c.get(b[0])||0)-(c.get(a[0])||0) || a[1].createdAt-b[1].createdAt); };
@@ -257,13 +272,22 @@ const memoImage = m => m.imagePath ? srcFor(m.imagePath) : (m.x?.photos?.[0] ? t
 function memoFromRow(r){
   return { text:r.text||"", genre:r.genre, createdAt:Date.parse(r.created_at)||Date.now(),
     deadline: r.deadline_date ? { date:r.deadline_date, time:r.deadline_time||null } : null,
-    imagePath:r.image_path||null, filePath:r.file_path||null, fileName:r.file_name||null, x:r.x||null };
+    imagePath:r.image_path||null, filePath:r.file_path||null, fileName:r.file_name||null, x:r.x||null,
+    title:r.title||null, deletedAt:r.deleted_at ? Date.parse(r.deleted_at) : undefined };
 }
 function memoToRow(id, m){
-  return { id, text:m.text||"", genre:m.genre, created_at:new Date(m.createdAt).toISOString(),
+  const row = { id, text:m.text||"", genre:m.genre, created_at:new Date(m.createdAt).toISOString(),
     deadline_date:m.deadline?.date||null, deadline_time:m.deadline?.time||null,
     image_path:m.imagePath||null, file_path:m.filePath||null, file_name:m.fileName||null, x:m.x||null };
+  // newer columns are only sent when used, so older databases keep working
+  if (m.title) row.title = m.title;
+  if (m.deletedAt !== undefined) row.deleted_at = m.deletedAt ? new Date(m.deletedAt).toISOString() : null;
+  return row;
 }
+function placeMemo(id, m){
+  if (m.deletedAt){ memos.delete(id); trash.set(id, m); } else { trash.delete(id); memos.set(id, m); }
+}
+function loadMemoRows(rows){ memos = new Map(); trash = new Map(); for (const r of rows) placeMemo(r.id, memoFromRow(r)); }
 const genreFromRow = r => ({ name:r.name, color:r.color, createdAt:Date.parse(r.created_at)||0 });
 
 /* ---------- boot: config -> auth -> data ---------- */
@@ -312,7 +336,7 @@ async function start(user){
   uid = user.id; userEmail = user.email || "";
   $("#loginGate").hidden = true;
   const cache = store.get("fuyo-cache-" + uid);
-  if (cache){ genres = new Map(cache.genres); memos = new Map(cache.memos); rebuild(); }
+  if (cache){ genres = new Map(cache.genres); memos = new Map(cache.memos); trash = new Map(cache.trash || []); rebuild(); }
   setStatus("同期中…", "sync");
   const [g, m, s] = await Promise.all([
     sb.from("genres").select("*"),
@@ -321,13 +345,13 @@ async function start(user){
   ]);
   if (g.error || m.error){ setStatus("読み込めませんでした。SQLの設定を確認してください", "sync"); console.error(g.error || m.error); return; }
   genres = new Map(g.data.map(r => [r.id, genreFromRow(r)]));
-  memos = new Map(m.data.map(r => [r.id, memoFromRow(r)]));
+  loadMemoRows(m.data);
   if (s.data) settings = { geminiKey:s.data.gemini_key||"", geminiModel:s.data.gemini_model||"" };
   setStatus("", "sync");
-  rebuild(); saveCache(); refreshSigned(); handleShare();
+  rebuild(); saveCache(); refreshSigned(); handleShare(); purgeTrash();
   sb.channel("fuyo-" + uid)
     .on("postgres_changes", { event:"*", schema:"public", table:"memos" }, p => {
-      if (p.eventType === "DELETE") memos.delete(p.old.id); else memos.set(p.new.id, memoFromRow(p.new));
+      if (p.eventType === "DELETE"){ memos.delete(p.old.id); trash.delete(p.old.id); } else placeMemo(p.new.id, memoFromRow(p.new));
       rebuild(); saveCache(); refreshSigned();
     })
     .on("postgres_changes", { event:"*", schema:"public", table:"genres" }, p => {
@@ -343,11 +367,11 @@ async function resync(){
   const [g, m] = await Promise.all([sb.from("genres").select("*"), sb.from("memos").select("*").order("created_at",{ascending:false}).limit(3000)]);
   if (g.error || m.error) return;
   genres = new Map(g.data.map(r => [r.id, genreFromRow(r)]));
-  memos = new Map(m.data.map(r => [r.id, memoFromRow(r)]));
+  loadMemoRows(m.data);
   rebuild(); saveCache(); refreshSigned();
 }
 let cacheTimer = 0;
-function saveCache(){ clearTimeout(cacheTimer); cacheTimer = setTimeout(() => store.set("fuyo-cache-" + uid, { genres:[...genres], memos:[...memos] }), 400); }
+function saveCache(){ clearTimeout(cacheTimer); cacheTimer = setTimeout(() => store.set("fuyo-cache-" + uid, { genres:[...genres], memos:[...memos], trash:[...trash] }), 400); }
 
 async function refreshSigned(){
   if (!sb) return;
@@ -366,13 +390,30 @@ async function putGenre(id, g){
   const { error } = await sb.from("genres").upsert({ id, name:g.name, color:g.color, created_at:new Date(g.createdAt).toISOString() });
   if (error) toast("ジャンルを保存できませんでした");
 }
+function dbError(error){
+  console.error(error);
+  if (error.code === "PGRST204" || /column/i.test(error.message || "")) toast("Supabaseに列の追加が必要です（README の追加SQLを実行してください）");
+  else toast("保存できませんでした（通信を確認）");
+}
 async function putMemo(id, m){
-  memos.set(id, m); rebuild(); saveCache();
+  placeMemo(id, m); rebuild(); saveCache();
   const { error } = await sb.from("memos").upsert(memoToRow(id, m));
-  if (error){ toast("保存できませんでした（通信を確認）"); console.error(error); }
+  if (error) dbError(error);
+  return !error;
+}
+async function trashMemo(id){
+  const m = memos.get(id); if (!m) return;
+  const ok = await putMemo(id, { ...m, deletedAt:Date.now() });
+  if (ok) toast("ゴミ箱に入れました（7日後に完全に消えます）", "元に戻す", () => restoreMemo(id));
+  else placeMemo(id, m), rebuild();
+}
+function restoreMemo(id){ const m = trash.get(id); if (m) putMemo(id, { ...m, deletedAt:null }); }
+async function purgeTrash(){
+  const limit = Date.now() - TRASH_DAYS * 86400000;
+  for (const [id, m] of [...trash]) if (m.deletedAt < limit) await deleteMemo(id);
 }
 async function deleteMemo(id){
-  const m = memos.get(id); memos.delete(id); rebuild(); saveCache();
+  const m = memos.get(id) || trash.get(id); memos.delete(id); trash.delete(id); rebuild(); saveCache();
   const { error } = await sb.from("memos").delete().eq("id", id);
   if (error) toast("削除できませんでした");
   const paths = [m?.imagePath, m?.filePath].filter(Boolean);
@@ -442,7 +483,32 @@ function dueLabel(m){
   const base = `${mo}/${d}${m.deadline.time ? " " + m.deadline.time : ""}`;
   return base + (i.past ? "（終了）" : i.days === 0 ? "（今日）" : `（あと${i.days}日）`);
 }
-function memoTitle(m){ return firstLine(m.text).replace(URL_RE,"").trim() || (m.x ? firstLine(m.x.text) : "") || m.fileName || "メモ"; }
+function memoTitle(m){ return m.title || autoTitle(m); }
+// best guess without AI: skip bare URLs, site names, hashtags and short exclamations
+function autoTitle(m){
+  const clean = s => s.replace(URL_RE,"").replace(/#\S+/g,"").replace(/^[【\[]|[】\]]$/g,"").replace(/\s+/g," ").trim();
+  const meaningful = s => s.replace(/[!！?？。、・…ｗw笑\s]/g,"").length >= 4;
+  const pick = lines => { for (const l of lines.map(clean)) if (meaningful(l)) return l; return ""; };
+  if (m.x){
+    const t = pick((m.x.text||"").split("\n"));
+    return (t ? t : `@${m.x.handle} のポスト`).slice(0, 26);
+  }
+  const lines = (m.text||"").split("\n").map(s => s.trim()).filter(Boolean);
+  const url = lines.find(l => /^https?:\/\//.test(l));
+  const rest = lines.filter(l => !/^https?:\/\//.test(l));
+  if (rest.length){
+    let first = clean(rest[0]);
+    const att = first.match(/^添付ファイル:\s*(\S+?)(（|$)/);
+    if (att) return att[1].slice(0, 26);
+    const world = first.match(/^(.+?)\s+by\s+\S/);
+    if (world) return world[1].slice(0, 26);
+    // embed previews start with the site name; the page title is the next line
+    if (url && rest[1] && first.length <= 16 && clean(rest[1]).length > 3) first = clean(rest[1]);
+    if (first) return first.slice(0, 26);
+  }
+  if (url){ const h = hostOf(url); return (/vrch(at\.com|\.at)/.test(h) ? "VRChatワールド" : h + " のリンク"); }
+  return m.fileName || (m.imagePath ? "画像" : "メモ");
+}
 function calendarUrl(m){
   const dl = m.deadline, ds = dl.date.replace(/-/g,"");
   let dates;
@@ -530,13 +596,38 @@ async function analyzeWithGemini(m){
   const prompt = `あなたはメモの整理係です。今日は ${ymd(new Date())}（日本時間）です。
 1) 次のメモを、下のジャンル一覧から最も合うもの1つに分類し、その名前をそのまま genre に入れてください。どれにも合わなければ空文字。
 2) 何かが終わる・締め切られる日付（「〜まで」「期間限定」「配布終了」「締切」「セール終了」など）がはっきり書かれていれば deadline_date に YYYY-MM-DD、時刻があれば deadline_time に HH:MM（日本時間）。無ければ両方空文字。年が無い日付は今日以降で最も近い日付にする。投稿日や発売日など「終わり」でない日付は無視。
+3) ${TITLE_RULE}
 ジャンル一覧:
 ${names}
 
 メモ本文:
 ${m.text || "（なし）"}
 ${m.x ? `\n引用されたXの投稿（@${m.x.handle}、${m.x.created}）:\n${m.x.text}` : ""}`;
-  return gemini(prompt, { type:"OBJECT", properties:{ genre:{type:"STRING"}, deadline_date:{type:"STRING"}, deadline_time:{type:"STRING"} }, required:["genre","deadline_date","deadline_time"] });
+  return gemini(prompt, { type:"OBJECT", properties:{ genre:{type:"STRING"}, deadline_date:{type:"STRING"}, deadline_time:{type:"STRING"}, title:{type:"STRING"} }, required:["genre","deadline_date","deadline_time","title"] });
+}
+const TITLE_RULE = "title に、あとで一覧で見て中身がすぐ分かる短い日本語タイトル（20文字以内）を付ける。投稿の書き出しをそのまま使わず「何についての何か」を要約する（例: 「無料Blender髪メッシュアドオン」「VRChatワールド 90s Memories」「むにぷるシェーダー 12/4までセール」「フルトラ足ピン対策ツール」）。";
+const cleanTitle = t => (t || "").replace(/^[「『"']|[」』"']$/g,"").trim().slice(0, 30);
+async function titleAll(report){
+  const targets = [...memos.entries()].filter(([,m]) => !m.title);
+  if (!targets.length){ report("タイトルが無いメモはありません"); return; }
+  if (!settings.geminiKey){ report("Gemini のキーを入れると使えます"); return; }
+  let done = 0;
+  for (let s = 0; s < targets.length; s += 40){
+    const chunk = targets.slice(s, s+40);
+    const list = chunk.map(([,m],k) => `[${k}] ${gName(m.genre)} | ${(m.text + " " + (m.x ? "@" + m.x.handle + " " + m.x.text : "")).replace(/\s+/g," ").slice(0,300)}`).join("\n");
+    report(`タイトルを考え中… ${done}/${targets.length}`);
+    const r = await gemini(`次のメモそれぞれにタイトルを付けてください。${TITLE_RULE}\nメモ（[番号] ジャンル | 内容）:\n${list}`,
+      { type:"OBJECT", properties:{ items:{ type:"ARRAY", items:{ type:"OBJECT", properties:{ i:{type:"INTEGER"}, title:{type:"STRING"} }, required:["i","title"] } } }, required:["items"] });
+    const rows = [];
+    for (const x of r?.items || []){
+      const e = chunk[x.i]; const t = cleanTitle(x.title); if (!e || !t) continue;
+      const cur = memos.get(e[0]); if (!cur || cur.title) continue;
+      const nm = { ...cur, title:t }; memos.set(e[0], nm); rows.push(memoToRow(e[0], nm));
+    }
+    if (rows.length){ const { error } = await sb.from("memos").upsert(rows); if (error){ dbError(error); report("保存できませんでした"); return; } }
+    done += chunk.length; rebuild(); saveCache();
+  }
+  report(`${done}件にタイトルを付けました`);
 }
 let busy = 0;
 async function enrich(id, { autoGenre, allowDeadline, manual = false }){
@@ -548,11 +639,12 @@ async function enrich(id, { autoGenre, allowDeadline, manual = false }){
     if (x){ patch.x = x; m = { ...m, x };
       if (allowDeadline && !m.deadline && DEADLINE_WORD.test(x.text)){ const d = detectDeadline(x.text); if (d){ patch.deadline = d; m.deadline = d; } } }
   }
-  if (settings.geminiKey && (autoGenre || allowDeadline)){
+  if (settings.geminiKey && (autoGenre || allowDeadline || !m.title)){
     busy++; setStatus("Gemini が整理中…", "gemini");
     try {
       const r = await analyzeWithGemini(m);
       if (r){
+        const t = cleanTitle(r.title); if (t && (!m.title || manual) && t !== m.title) patch.title = t;
         if (autoGenre && r.genre){ const gid = [...genres.entries()].find(([,g]) => g.name === r.genre.trim())?.[0]; if (gid && gid !== m.genre){ patch.genre = gid; notes.push(`「${gName(gid)}」へ`); } }
         if (allowDeadline && /^\d{4}-\d{2}-\d{2}$/.test(r.deadline_date||"")){
           const dl = { date:r.deadline_date, time:/^\d{1,2}:\d{2}$/.test(r.deadline_time||"") ? r.deadline_time.padStart(5,"0") : null };
@@ -698,9 +790,14 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet()
 
 function memoSheet(id){
   const m = memos.get(id); if (!m) return;
+  const titleIn = el("input",{id:"memoTitle",className:"title-in",type:"text",value:memoTitle(m),maxLength:40,"aria-label":"タイトル"});
+  titleIn.addEventListener("change", () => { const v = titleIn.value.trim(); const cur = memos.get(id); if (cur && v !== memoTitle(cur)) putMemo(id, { ...cur, title:v || null }); });
+  titleIn.addEventListener("keydown", e => { if (e.key === "Enter" && !e.isComposing) titleIn.blur(); });
   const kids = [
-    el("h2",{}, el("span",{className:"dot",style:`background:${gColor(m.genre)}`}), gName(m.genre)),
-    el("div",{className:"meta"}, new Date(m.createdAt).toLocaleString("ja-JP",{dateStyle:"medium",timeStyle:"short"})),
+    titleIn,
+    el("div",{className:"meta",style:"display:flex;align-items:center;gap:8px;flex-wrap:wrap"},
+      el("span",{style:`width:9px;height:9px;border-radius:50%;background:${gColor(m.genre)}`}), gName(m.genre), "・",
+      new Date(m.createdAt).toLocaleString("ja-JP",{dateStyle:"medium",timeStyle:"short"}), m.title ? null : "・タイトルは自動の推測"),
   ];
   if (m.imagePath) kids.push(srcFor(m.imagePath) ? el("img",{className:"full",src:srcFor(m.imagePath),alt:"添付画像"}) : el("div",{className:"note"},"画像を読み込み中…"));
   if (m.filePath) kids.push(el("a",{className:"linkcard",href:srcFor(m.filePath)||"#",target:"_blank",rel:"noopener"}, el("b",{},"ファイル"), el("span",{},m.fileName||"添付ファイル")));
@@ -732,11 +829,7 @@ function memoSheet(id){
   const delRow = el("div",{className:"row"});
   const bottom = () => {
     delRow.replaceChildren(
-      el("button",{className:"btn danger",type:"button",onclick:()=>{
-        delRow.replaceChildren(el("span",{className:"note"},"このメモと添付を消します。元に戻せません。"),
-          el("button",{className:"btn solid-danger",type:"button",onclick:()=>{ deleteMemo(id); closeSheet(); toast("消しました"); }},"消す"),
-          el("button",{className:"btn",type:"button",onclick:bottom},"やめる"));
-      }},"メモを消す"),
+      el("button",{className:"btn danger",type:"button",onclick:()=>{ closeSheet(); trashMemo(id); }},"ゴミ箱に入れる"),
       settings.geminiKey ? el("button",{className:"btn",type:"button",onclick:async e=>{ e.currentTarget.disabled = true; await enrich(id,{autoGenre:true,allowDeadline:true,manual:true}); memoSheet(id); }},"Geminiで整理し直す") : null,
       el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる"));
   };
@@ -792,6 +885,13 @@ function settingsSheet(){
     try { const r = await gemini('{"ok":true} とだけ JSON で返して'); msg.textContent = r ? `つながりました（モデル: ${workingModel}）。「保存」を押してください。` : "応答が読めませんでした"; }
     catch(e){ msg.textContent = e.message; } finally { settings = prev; }
   }},"テスト");
+  const untitled = [...memos.values()].filter(m => !m.title).length;
+  const titleMsg = el("div",{className:"note",role:"status"});
+  const titleBtn = el("button",{className:"btn",type:"button",disabled:!untitled,onclick:async()=>{
+    titleBtn.disabled = true;
+    try { await titleAll(t => { titleMsg.textContent = t; }); } catch(e){ titleMsg.textContent = e.message; }
+    titleBtn.disabled = false;
+  }}, `タイトルをAIで付ける（未設定 ${untitled}件）`);
   const note = el("div",{className:"note"}, "Google AI Studio で無料の API キーを作って貼ってください: ",
     el("a",{href:"https://aistudio.google.com/apikey",target:"_blank",rel:"noopener"},"aistudio.google.com/apikey"),
     "。そのプロジェクトに支払い方法（請求先アカウント）をつながなければ料金はかかりません。上限に達した日は Gemini を使わず、端末内の自動判定だけで保存します。");
@@ -801,7 +901,11 @@ function settingsSheet(){
     el("div",{className:"row"}, saveBtn, testBtn), msg,
     el("div",{className:"label"},"まとめて取り込む"),
     el("div",{className:"row"}, el("button",{className:"btn",type:"button",onclick:importSheet},"Discordのメモを取り込む"),
-      el("button",{className:"btn",type:"button",onclick:()=>aiSheet(null)},"全部のメモをAIで整理")),
+      el("button",{className:"btn",type:"button",onclick:()=>aiSheet(null)},"全部のメモをAIで整理"),
+      titleBtn),
+    titleMsg,
+    el("div",{className:"label"},"ゴミ箱"),
+    el("div",{className:"row"}, el("button",{className:"btn",type:"button",onclick:trashSheet},`ゴミ箱を見る（${trash.size}件）`)),
     el("div",{className:"label"},"アカウント"), el("div",{className:"note"}, userEmail),
     el("div",{className:"row"},
       el("button",{className:"btn danger",type:"button",onclick:async()=>{ await sb.auth.signOut(); closeSheet(); memos.clear(); genres.clear(); rebuild(); }},"ログアウト"),
@@ -892,11 +996,12 @@ async function classifyBatch(items){
 - 合うものが無いときだけ新しいジャンルを作ってよい（短い日本語、8文字以内）。ジャンルは全部で10個以内。似たものは1つにまとめる。
 - あとで見返しやすい分け方にする（例: VRChat のワールド紹介は「VRChatワールド」、期間限定・無料の配布物は「無料配布」）。
 - 何かが終わる日（「〜まで」「期間限定」「配布終了」「セール」）がはっきり書かれていれば deadline_date (YYYY-MM-DD) と deadline_time (HH:MM か空文字)。無ければ両方空文字。年が無い日付は、そのメモの日付以降で最も近い日付。
+- ${TITLE_RULE}
 一覧:
 ${list}`;
     const r = await gemini(prompt, { type:"OBJECT", properties:{ items:{ type:"ARRAY", items:{ type:"OBJECT",
-      properties:{ i:{type:"INTEGER"}, genre:{type:"STRING"}, deadline_date:{type:"STRING"}, deadline_time:{type:"STRING"} },
-      required:["i","genre","deadline_date","deadline_time"] } } }, required:["items"] });
+      properties:{ i:{type:"INTEGER"}, genre:{type:"STRING"}, deadline_date:{type:"STRING"}, deadline_time:{type:"STRING"}, title:{type:"STRING"} },
+      required:["i","genre","deadline_date","deadline_time","title"] } } }, required:["items"] });
     for (const x of r?.items || []){ if (Number.isInteger(x.i)) out.set(x.i, x); const g = (x.genre||"").trim(); if (g && !names.includes(g)) names.push(g); }
   }
   return out;
@@ -928,7 +1033,7 @@ async function runImport(items, report){
     else if (!ai && DEADLINE_WORD.test(importBody(it))) deadline = detectDeadline(importBody(it));
     const text = it.x ? it.url : [it.url, ...it.preview].filter(Boolean).join("\n").slice(0, 1500);
     const id = "m" + uidGen() + i;
-    const memo = { text, genre:gid, createdAt:it.date, deadline, imagePath:null, filePath:null, fileName:null, x:it.x || null };
+    const memo = { text, genre:gid, createdAt:it.date, deadline, imagePath:null, filePath:null, fileName:null, x:it.x || null, title:cleanTitle(r?.title) || null };
     memos.set(id, memo); rows.push(memoToRow(id, memo));
   });
   rebuild(); saveCache();
@@ -958,6 +1063,29 @@ function importSheet(){
     el("div",{className:"note"},"MEE6 などのチャンネルでメッセージをドラッグで選択してコピーし、下に貼ってください。日付・リンク・プレビューの文章を読み取ります。PDFなどの添付は名前だけ残ります。同じリンクは1つにまとめます。"),
     area, el("div",{className:"row"}, read, go), info,
     el("div",{className:"row"}, el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる")));
+}
+
+/* ---------- trash ---------- */
+function trashSheet(){
+  const list = [...trash.entries()].sort((a,b) => b[1].deletedAt - a[1].deletedAt);
+  const daysLeft = m => Math.max(0, Math.ceil((m.deletedAt + TRASH_DAYS*86400000 - Date.now()) / 86400000));
+  const box = el("div",{className:"list"});
+  for (const [id, m] of list) box.append(el("div",{className:"item",style:"cursor:default"},
+    el("span",{className:"dot",style:`background:${gColor(m.genre)}`}), el("span",{className:"t"}, memoTitle(m)),
+    el("span",{className:"meta"}, `あと${daysLeft(m)}日`),
+    el("button",{className:"btn",type:"button",onclick:()=>{ restoreMemo(id); trashSheet(); toast("元に戻しました"); }},"戻す")));
+  const emptyRow = el("div",{className:"row"});
+  const emptyBtn = () => emptyRow.replaceChildren(
+    list.length ? el("button",{className:"btn danger",type:"button",onclick:()=>{
+      emptyRow.replaceChildren(el("span",{className:"note"},`${list.length}件と添付ファイルを完全に消します。元に戻せません。`),
+        el("button",{className:"btn solid-danger",type:"button",onclick:async()=>{ for (const [id] of list) await deleteMemo(id); trashSheet(); toast("ゴミ箱を空にしました"); }},"完全に消す"),
+        el("button",{className:"btn",type:"button",onclick:emptyBtn},"やめる"));
+    }},"ゴミ箱を空にする") : null,
+    el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる"));
+  emptyBtn();
+  openSheet(el("h2",{},"ゴミ箱", el("span",{className:"meta"},` ${list.length}件`)),
+    el("div",{className:"note"},`メモの丸を右下の赤いゴミ箱に入れると、ここに${TRASH_DAYS}日間残ってから自動で完全に消えます。`),
+    list.length ? box : el("div",{className:"empty"},"ゴミ箱は空です。"), emptyRow);
 }
 
 /* ---------- reorganize by instruction ---------- */
@@ -1200,10 +1328,18 @@ function draw(t){
       ctx.fillText(n.label, x, y + r + 4);
     }
   }
+  // drop target while dragging a memo
+  if (drag.target && drag.node){
+    const [x,y] = toS(drag.target.x, drag.target.y), [mx,my] = toS(drag.node.x, drag.node.y), r = drag.target.r*cam.s;
+    ctx.globalAlpha = 1; ctx.setLineDash([5,5]); ctx.lineWidth = 2; ctx.strokeStyle = "#ffffff";
+    ctx.beginPath(); ctx.moveTo(mx,my); ctx.lineTo(x,y); ctx.stroke();
+    ctx.beginPath(); ctx.arc(x,y,r + 12 + (reduceMotion ? 0 : Math.sin(t*.01)*3),0,6.283); ctx.stroke();
+    ctx.setLineDash([]);
+  }
   for (const n of nodes.values()){
     if (n.type !== "hub") continue;
     const [x,y] = toS(n.x,n.y), r = n.r*cam.s, col = gColor(n.gid);
-    ctx.globalAlpha = lit(n) || (!hasQ && selectedGenre === "auto") ? 1 : .3;
+    ctx.globalAlpha = lit(n) || (!hasQ && selectedGenre === "auto") || drag.target === n ? 1 : .3;
     const grd = ctx.createRadialGradient(x,y,r*.2,x,y,r*2.4);
     grd.addColorStop(0, col + "55"); grd.addColorStop(1, col + "00");
     ctx.fillStyle = grd; ctx.beginPath(); ctx.arc(x,y,r*2.4,0,6.283); ctx.fill();
@@ -1243,9 +1379,41 @@ cv.addEventListener("pointermove", e => {
   const dx = e.clientX-drag.sx, dy = e.clientY-drag.sy;
   if (!drag.moved && Math.hypot(dx,dy) > 6){ drag.moved = true; if (!drag.node){ lockCam(); cv.classList.add("dragging"); } }
   if (!drag.moved) return;
-  if (drag.node){ const [wx,wy] = toW(e.clientX,e.clientY); drag.node.x = wx; drag.node.y = wy; }
+  if (drag.node){
+    const [wx,wy] = toW(e.clientX,e.clientY); drag.node.x = wx; drag.node.y = wy;
+    if (drag.node.type === "memo"){
+      if (trashEl.hidden){ const dock = document.querySelector(".dock").getBoundingClientRect(); trashEl.style.bottom = (innerHeight - dock.top + 14) + "px"; trashEl.hidden = false; }
+      const tr = trashEl.getBoundingClientRect();
+      drag.overTrash = Math.hypot(e.clientX - (tr.left + tr.width/2), e.clientY - (tr.top + tr.height/2)) < 52;
+      trashEl.classList.toggle("hot", drag.overTrash);
+      // nearest other genre hub within reach
+      drag.target = null;
+      if (!drag.overTrash){
+        let best = Infinity;
+        for (const n of nodes.values()){
+          if (n.type !== "hub" || n.gid === drag.node.gid) continue;
+          const [sx,sy] = [(n.x-cam.x)*cam.s + W/2, (n.y-cam.y)*cam.s + H/2];
+          const d = Math.hypot(e.clientX - sx, e.clientY - sy);
+          if (d < n.r*cam.s + 44 && d < best){ best = d; drag.target = n; }
+        }
+      }
+    }
+  }
   else { cam.x = cam.tx = drag.startCam.x - dx/cam.s; cam.y = cam.ty = drag.startCam.y - dy/cam.s; }
 });
+const trashEl = $("#trash");
+function endNodeDrag(apply){
+  const n = drag.node;
+  if (apply && n?.type === "memo" && drag.moved){
+    if (drag.overTrash) trashMemo(n.id);
+    else if (drag.target){
+      const m = memos.get(n.id), gid = drag.target.gid;
+      if (m && m.genre !== gid){ putMemo(n.id, { ...m, genre:gid }); toast(`「${gName(gid)}」に移しました`, "元に戻す", () => { const cur = memos.get(n.id); if (cur) putMemo(n.id, { ...cur, genre:m.genre }); }); }
+    }
+  }
+  drag.target = null; drag.overTrash = false;
+  trashEl.hidden = true; trashEl.classList.remove("hot");
+}
 const end = e => {
   if (!pts.has(e.pointerId)) return;
   pts.delete(e.pointerId);
@@ -1258,6 +1426,7 @@ const end = e => {
       else if (n?.type === "hub") genreSheet(n.gid);
       else if (selectedGenre !== "auto" || focusGenre){ selectedGenre = "auto"; focusGenre = null; renderRail(); }
     }
+    endNodeDrag(e.type === "pointerup");
     drag.node = null;
   }
 };

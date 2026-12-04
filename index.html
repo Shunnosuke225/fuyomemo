@@ -406,6 +406,8 @@ function detectDeadline(text){
   const now = new Date(); const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
   const add = n => { const d = new Date(today); d.setDate(d.getDate()+n); return d; };
   let date = null, m, idx = -1;
+  // GigaFile便: URL の先頭4桁が保存期限 (MMDD)
+  if ((m = t.match(/gigafile\.nu\/(\d{2})(\d{2})-/))){ const d = new Date(today.getFullYear(), +m[1]-1, +m[2]); if (d < add(-60)) d.setFullYear(d.getFullYear()+1); return { date:ymd(d), time:null }; }
   if ((m = t.match(/(20\d{2})\s*[\/\-.年]\s*(\d{1,2})\s*[\/\-.月]\s*(\d{1,2})/))){ date = new Date(+m[1], +m[2]-1, +m[3]); idx = m.index + m[0].length; }
   else if ((m = t.match(/(?<![\d\/:])(\d{1,2})\s*(?:\/|月)\s*(\d{1,2})日?(?![\d\/])/))){
     const mo = +m[1], da = +m[2];
@@ -796,11 +798,166 @@ function settingsSheet(){
     el("div",{className:"label"},"Gemini API キー（ジャンル自動判定・期限の読み取り）"), el("div",{className:"row"}, keyIn, show), note,
     el("div",{className:"label"},"モデル名（ふつうは空欄でOK）"), modelIn,
     el("div",{className:"row"}, saveBtn, testBtn), msg,
+    el("div",{className:"label"},"まとめて取り込む"),
+    el("div",{className:"row"}, el("button",{className:"btn",type:"button",onclick:importSheet},"Discordのメモを取り込む")),
     el("div",{className:"label"},"アカウント"), el("div",{className:"note"}, userEmail),
     el("div",{className:"row"},
       el("button",{className:"btn danger",type:"button",onclick:async()=>{ await sb.auth.signOut(); closeSheet(); memos.clear(); genres.clear(); rebuild(); }},"ログアウト"),
       el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる")));
 }
+/* ---------- import from a Discord channel (copied text) ---------- */
+const TS_RE = /^(?:(\d{4})\/(\d{1,2})\/(\d{1,2})|(昨日|今日))?\s*(\d{1,2}):(\d{2})$/;
+function tsToMs(s){
+  const m = s.match(TS_RE); if (!m) return null;
+  const d = new Date(); d.setSeconds(0,0);
+  if (m[1]) d.setFullYear(+m[1], +m[2]-1, +m[3]); else if (m[4] === "昨日") d.setDate(d.getDate()-1);
+  d.setHours(+m[5], +m[6]);
+  return d.getTime();
+}
+const cleanUrl = u => { const m = u.match(X_RE); return m ? `https://x.com/${m[1]}/status/${m[2]}` : u; };
+function dedupKey(u){
+  const m = u.match(X_RE); if (m) return "x:" + m[2];
+  const w = u.match(/wrld_[0-9a-f-]{36}/i); if (w) return "w:" + w[0].toLowerCase();
+  return "u:" + u.replace(/[?#].*$/,"").replace(/\/$/,"");
+}
+function parseDiscord(raw){
+  const lines = raw.replace(/\r/g,"").split("\n").map(s => s.trim());
+  const blocks = []; let cur = { date:null, lines:[] };
+  for (let i = 0; i < lines.length; i++){
+    const s = lines[i];
+    if (/^[—–-]$/.test(s) && TS_RE.test(lines[i+1] || "")){
+      cur.lines.pop(); // author name
+      blocks.push(cur); cur = { date:tsToMs(lines[i+1]), lines:[] }; i++; continue;
+    }
+    if (s) cur.lines.push(s);
+  }
+  blocks.push(cur);
+  const firstDated = blocks.find(b => b.date)?.date || Date.now();
+  const items = [];
+  for (const b of blocks){
+    const date = b.date || firstDated - 60000;
+    let it = null, n = 0;
+    const flush = () => { if (it) items.push(it); it = null; };
+    for (let k = 0; k < b.lines.length; k++){
+      const s = b.lines[k];
+      if (/^https?:\/\/\S+$/.test(s)){ flush(); it = { url:s, preview:[], date:date + (n++) }; continue; }
+      if (/^X\s*•/.test(s) || /^[\d.,]+\s*(KB|MB|GB|bytes?)$/i.test(s)) continue;
+      if (/\.[A-Za-z0-9]{2,5}$/.test(s) && /^[\d.,]+\s*(KB|MB|GB|bytes?)$/i.test(b.lines[k+1] || "")){
+        flush(); items.push({ url:null, preview:["添付ファイル: " + s + "（ファイル本体はDiscordにあります）"], date:date + (n++) }); continue;
+      }
+      if (it) it.preview.push(s);
+      else { const last = items[items.length-1]; if (last && !last.url && last.date === date + n - 1 && !last.preview[0].startsWith("添付")) last.preview.push(s); else items.push({ url:null, preview:[s], date:date + (n++) }); }
+    }
+    flush();
+  }
+  const seen = new Set();
+  for (const m of memos.values()) for (const u of urlsIn(m.text)) seen.add(dedupKey(u));
+  const out = []; let skipped = 0;
+  for (const it of items){
+    if (it.url){ it.url = cleanUrl(it.url); const k = dedupKey(it.url); if (seen.has(k)){ skipped++; continue; } seen.add(k); }
+    if (it.url && X_RE.test(it.url)){
+      const head = it.preview[0] || ""; const hm = head.match(/^(.*)\(@([A-Za-z0-9_]+)\)$/);
+      it.xFallback = { url:it.url, author:hm ? hm[1].trim() : "", handle:hm ? hm[2] : (it.url.match(X_RE)[1]), text:(hm ? it.preview.slice(1) : it.preview).join("\n"), created:"", photos:[] };
+    }
+    out.push(it);
+  }
+  return { items:out, skipped };
+}
+const importBody = it => it.x ? `@${it.x.handle} ${it.x.text}` : it.preview.join("\n");
+const STARTER = [
+  ["VRChatワールド", /vrchat\.com\/home\/(launch|world)|vrch\.at|wrld_|world紹介|ワールド/i],
+  ["無料配布", /無料|free|配布|giveaway/i],
+  ["VRChat素材・ツール", /booth|シェーダー|shader|アバター|ギミック|unity|blender|vrchat|vrc/i],
+  ["お絵描き素材", /ブラシ|ペン|フォント|브러쉬|펜|pinterest|pin\.it|ポーズ|pose|dessin|イラスト/i],
+  ["AI・音楽", /suno|(^|[^a-z])ai([^a-z]|$)|曲|音楽|elevenlabs|tts|voicevox|music/i],
+  ["ゲーム", /steam|game|ゲーム|(^|[^a-z])mod([^a-z]|$)|unityroom|スレスパ/i],
+  ["アニメ・映画", /映画|アニメ|anime|netflix|ネトフリ/i],
+  ["レシピ", /kurashiru|レシピ|recipe|作り方/i],
+];
+function localImportGenre(it){
+  const text = (it.url || "") + " " + importBody(it);
+  const g = guessGenre(text); if (g) return gName(g);
+  for (const [name, re] of STARTER) if (re.test(text)) return name;
+  return "その他";
+}
+async function classifyBatch(items){
+  const out = new Map(); const names = [...genres.values()].map(g => g.name);
+  for (let s = 0; s < items.length; s += 50){
+    const chunk = items.slice(s, s+50);
+    const list = chunk.map((it,k) => `[${s+k}] (${ymd(new Date(it.date))}) ${it.url ? hostOf(it.url) + " " : ""}${importBody(it).replace(/\s+/g," ").slice(0,350)}`).join("\n");
+    const prompt = `あなたはメモの整理係です。今日は ${ymd(new Date())}（日本時間）。以下は Discord にメモ代わりに貼ってきたリンクと文章です。各メモにジャンルを1つ付けてください。
+- 既存ジャンル: ${names.length ? JSON.stringify(names) : "（まだ無い）"}。合うものがあれば必ずそれを使う。
+- 合うものが無いときだけ新しいジャンルを作ってよい（短い日本語、8文字以内）。ジャンルは全部で10個以内。似たものは1つにまとめる。
+- あとで見返しやすい分け方にする（例: VRChat のワールド紹介は「VRChatワールド」、期間限定・無料の配布物は「無料配布」）。
+- 何かが終わる日（「〜まで」「期間限定」「配布終了」「セール」）がはっきり書かれていれば deadline_date (YYYY-MM-DD) と deadline_time (HH:MM か空文字)。無ければ両方空文字。年が無い日付は、そのメモの日付以降で最も近い日付。
+一覧:
+${list}`;
+    const r = await gemini(prompt, { type:"OBJECT", properties:{ items:{ type:"ARRAY", items:{ type:"OBJECT",
+      properties:{ i:{type:"INTEGER"}, genre:{type:"STRING"}, deadline_date:{type:"STRING"}, deadline_time:{type:"STRING"} },
+      required:["i","genre","deadline_date","deadline_time"] } } }, required:["items"] });
+    for (const x of r?.items || []){ if (Number.isInteger(x.i)) out.set(x.i, x); const g = (x.genre||"").trim(); if (g && !names.includes(g)) names.push(g); }
+  }
+  return out;
+}
+async function pool(arr, n, fn){ let i = 0; await Promise.all(Array.from({ length:Math.min(n, arr.length) }, async () => { while (i < arr.length) await fn(arr[i++]); })); }
+async function runImport(items, report){
+  const say = t => { report(t); setStatus(t, "import"); };
+  const xs = items.filter(it => it.xFallback);
+  let done = 0;
+  await pool(xs, 4, async it => { it.x = (await fetchX(it.url)) || it.xFallback; say(`Xのポストを読み込み中 ${++done}/${xs.length}`); });
+  let ai = null;
+  if (settings.geminiKey){ say("Gemini がジャンル分け中…"); try { ai = await classifyBatch(items); } catch(e){ toast(e.message + "（端末内の判定で続けます）"); } }
+  const byName = new Map([...genres.entries()].map(([id,g]) => [g.name, id]));
+  const newGenres = [];
+  const genreId = name => {
+    if (byName.has(name)) return byName.get(name);
+    const used = new Set([...genres.values()].map(g => g.color).concat(newGenres.map(g => g.color)));
+    const color = PALETTE.find(p => !used.has(p)) || PALETTE[(genres.size + newGenres.length) % PALETTE.length];
+    const id = "g" + uidGen(); const g = { name, color, createdAt:Date.now() + newGenres.length };
+    newGenres.push({ id, ...g }); genres.set(id, g); byName.set(name, id); return id;
+  };
+  const rows = [];
+  items.forEach((it, i) => {
+    const r = ai?.get(i);
+    const gid = genreId((r?.genre || "").trim() || localImportGenre(it));
+    let deadline = null;
+    if (r && /^\d{4}-\d{2}-\d{2}$/.test(r.deadline_date || "")) deadline = { date:r.deadline_date, time:/^\d{1,2}:\d{2}$/.test(r.deadline_time||"") ? r.deadline_time.padStart(5,"0") : null };
+    else if (it.url && /gigafile\.nu/.test(it.url)) deadline = detectDeadline(it.url);
+    else if (!ai && DEADLINE_WORD.test(importBody(it))) deadline = detectDeadline(importBody(it));
+    const text = it.x ? it.url : [it.url, ...it.preview].filter(Boolean).join("\n").slice(0, 1500);
+    const id = "m" + uidGen() + i;
+    const memo = { text, genre:gid, createdAt:it.date, deadline, imagePath:null, filePath:null, fileName:null, x:it.x || null };
+    memos.set(id, memo); rows.push(memoToRow(id, memo));
+  });
+  rebuild(); saveCache();
+  say("保存中…");
+  if (newGenres.length){ const { error } = await sb.from("genres").upsert(newGenres.map(g => ({ id:g.id, name:g.name, color:g.color, created_at:new Date(g.createdAt).toISOString() }))); if (error) console.error(error); }
+  let failed = 0;
+  for (let s = 0; s < rows.length; s += 100){ const { error } = await sb.from("memos").upsert(rows.slice(s, s+100)); if (error){ failed += Math.min(100, rows.length - s); console.error(error); } }
+  setStatus("", "import");
+  const msg = failed ? `${rows.length - failed}件取り込み、${failed}件は保存に失敗しました` : `${rows.length}件を取り込みました${newGenres.length ? `（新しいジャンル ${newGenres.length}個）` : ""}`;
+  report(msg); toast(msg);
+  userMoved = false; focusGenre = null;
+}
+function importSheet(){
+  const area = el("textarea",{id:"importText",className:"field",rows:8,placeholder:"Discordのチャンネルでメッセージをまとめて選択→コピーして、ここに貼り付け"});
+  const info = el("div",{className:"note",role:"status"});
+  let parsed = null;
+  const go = el("button",{className:"btn primary",type:"button",disabled:true,onclick:async()=>{ go.disabled = read.disabled = true; await runImport(parsed.items, t => { info.textContent = t; }); }},"取り込む");
+  const read = el("button",{className:"btn",type:"button",onclick:()=>{
+    parsed = parseDiscord(area.value);
+    const nx = parsed.items.filter(it => it.xFallback).length;
+    info.textContent = parsed.items.length
+      ? `${parsed.items.length}件見つかりました（うちXのポスト ${nx}件）。${parsed.skipped ? `すでにある・重複している ${parsed.skipped}件は飛ばします。` : ""}${settings.geminiKey ? "Gemini でまとめてジャンル分けします。" : "Gemini のキーが無いので端末内でジャンル分けします。"}`
+      : "メモが見つかりませんでした。Discordのメッセージをそのままコピーして貼ってください。";
+    go.disabled = !parsed.items.length;
+  }},"読み取る");
+  openSheet(el("h2",{},"Discordのメモを取り込む"),
+    el("div",{className:"note"},"MEE6 などのチャンネルでメッセージをドラッグで選択してコピーし、下に貼ってください。日付・リンク・プレビューの文章を読み取ります。PDFなどの添付は名前だけ残ります。同じリンクは1つにまとめます。"),
+    area, el("div",{className:"row"}, read, go), info,
+    el("div",{className:"row"}, el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる")));
+}
+
 $("#dueBtn").addEventListener("click", dueSheet);
 $("#setBtn").addEventListener("click", () => { if (uid) settingsSheet(); });
 function renderDue(){

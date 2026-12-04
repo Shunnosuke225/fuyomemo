@@ -1636,7 +1636,12 @@ cv.addEventListener("dblclick", () => {
   allHubs().sort((a,b) => a.x - b.x).forEach((n, i) => setTimeout(() => Ch.react(n.ch, "hop", { v:2.6 }), i*90));
 });
 
-if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+if ("serviceWorker" in navigator && location.protocol === "https:"){
+  // when a new version takes over, reload once so the update shows immediately
+  const hadSw = !!navigator.serviceWorker.controller; let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (hadSw && !reloaded){ reloaded = true; location.reload(); } });
+  navigator.serviceWorker.register("sw.js", { updateViaCache:"none" }).then(r => r.update()).catch(() => {});
+}
 /* 行きたいワールド -> blue, tied to the VRChat family (once per account) */
 async function worldBlue(){
   const key = "fuyo-world-blue-" + uid; if (!uid || store.get(key)) return;

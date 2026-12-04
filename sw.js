@@ -1,5 +1,5 @@
 // App-shell cache: always try the network first (so updates show up at once), fall back to the cache offline.
-const CACHE = "fuyo-v10";
+const CACHE = "fuyo-v11";
 const SHELL = ["./", "./index.html", "./config.js", "./chara.js", "./manifest.webmanifest", "./icon-192.png", "./icon-512.png"];
 
 self.addEventListener("install", e => {

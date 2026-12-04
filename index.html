@@ -757,6 +757,7 @@ function genreSheet(gid){
                 : el("button",{className:"btn danger",type:"button",onclick:()=>{ deleteGenre(gid); if (selectedGenre===gid) selectedGenre="auto"; closeSheet(); }},"ジャンルを消す"),
     el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる"));
   openSheet(el("h2",{}, el("span",{className:"dot",style:`background:${g.color}`}), g.name, el("span",{className:"meta"},` ${list.length}件`)),
+    list.length > 1 ? el("button",{className:"btn primary",type:"button",onclick:()=>aiSheet(gid)},"AIで細かく分ける・整理する") : null,
     el("div",{className:"label"},"名前"), nameIn, el("div",{className:"label"},"色"), sw,
     el("div",{className:"label"},"メモ"), list.length ? items : el("div",{className:"empty"},"まだメモがありません。"), row);
 }
@@ -799,7 +800,8 @@ function settingsSheet(){
     el("div",{className:"label"},"モデル名（ふつうは空欄でOK）"), modelIn,
     el("div",{className:"row"}, saveBtn, testBtn), msg,
     el("div",{className:"label"},"まとめて取り込む"),
-    el("div",{className:"row"}, el("button",{className:"btn",type:"button",onclick:importSheet},"Discordのメモを取り込む")),
+    el("div",{className:"row"}, el("button",{className:"btn",type:"button",onclick:importSheet},"Discordのメモを取り込む"),
+      el("button",{className:"btn",type:"button",onclick:()=>aiSheet(null)},"全部のメモをAIで整理")),
     el("div",{className:"label"},"アカウント"), el("div",{className:"note"}, userEmail),
     el("div",{className:"row"},
       el("button",{className:"btn danger",type:"button",onclick:async()=>{ await sb.auth.signOut(); closeSheet(); memos.clear(); genres.clear(); rebuild(); }},"ログアウト"),
@@ -956,6 +958,114 @@ function importSheet(){
     el("div",{className:"note"},"MEE6 などのチャンネルでメッセージをドラッグで選択してコピーし、下に貼ってください。日付・リンク・プレビューの文章を読み取ります。PDFなどの添付は名前だけ残ります。同じリンクは1つにまとめます。"),
     area, el("div",{className:"row"}, read, go), info,
     el("div",{className:"row"}, el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる")));
+}
+
+/* ---------- reorganize by instruction ---------- */
+async function proposeMoves(entries, instruction){
+  const names = sortedGenres().map(([,g]) => g.name);
+  const out = new Map();
+  if (!settings.geminiKey){
+    // fallback: the instruction lists names; move memos whose text mentions one of them
+    const targets = instruction.split(/[、,，\/・\s]+|と|に分け.*$/).map(s => s.replace(/(に|へ|を|で).*$/,"").trim()).filter(s => s && s.length <= 12);
+    entries.forEach(([id,m], i) => {
+      const text = (m.text + " " + (m.x?.text||"")).normalize("NFKC").toLowerCase();
+      const hit = targets.find(t => text.includes(t.normalize("NFKC").toLowerCase()));
+      if (hit) out.set(id, hit);
+    });
+    return out;
+  }
+  for (let s = 0; s < entries.length; s += 60){
+    const chunk = entries.slice(s, s+60);
+    const list = chunk.map(([,m],k) => `[${s+k}] ${gName(m.genre)} | ${(memoTitle(m) + " " + (m.x?.text||"") + " " + (m.url||"")).replace(/\s+/g," ").slice(0,220)}`).join("\n");
+    const prompt = `あなたはメモの整理係です。ユーザーの指示どおりに、下のメモを振り分け直してください。
+指示: 「${instruction}」
+今あるジャンル: ${JSON.stringify(names)}
+ルール:
+- 各メモの移動先ジャンル名を genre に入れる。動かさないメモは今のジャンル名のままにする。
+- 指示に合う既存ジャンルがあればそれを使う。無ければ新しいジャンル名を作る（短い日本語、10文字以内）。同じ意味のジャンルは1つの名前にそろえる。
+- 指示に当てはまらないメモは動かさない。
+メモ（[番号] 今のジャンル | 内容）:
+${list}`;
+    const r = await gemini(prompt, { type:"OBJECT", properties:{ items:{ type:"ARRAY", items:{ type:"OBJECT",
+      properties:{ i:{type:"INTEGER"}, genre:{type:"STRING"} }, required:["i","genre"] } } }, required:["items"] });
+    for (const x of r?.items || []){
+      const e = entries[x.i]; const name = (x.genre||"").trim().slice(0,20);
+      if (e && name && name !== gName(e[1].genre)){ out.set(e[0], name); if (!names.includes(name)) names.push(name); }
+    }
+  }
+  return out;
+}
+function aiSheet(scopeGid){
+  const entries = [...memos.entries()].filter(([,m]) => !scopeGid || m.genre === scopeGid).sort((a,b) => b[1].createdAt - a[1].createdAt);
+  const instr = el("textarea",{id:"aiInstr",className:"field",rows:3,
+    placeholder: scopeGid ? "例: シェーダー・ギミック・アバター改変ツール・その他に分けて" : "例: ブラシやフォントのメモを「お絵描き素材」にまとめて"});
+  const result = el("div",{className:"list"});
+  const info = el("div",{className:"note",role:"status"});
+  const dropEmpty = el("input",{id:"dropEmpty",type:"checkbox",checked:true});
+  const apply = el("button",{className:"btn primary",type:"button",hidden:true},"この内容でまとめる");
+  let plan = null;
+  const ask = el("button",{className:"btn",type:"button",onclick:async()=>{
+    const q = instr.value.trim(); if (!q){ info.textContent = "どう分けたいかを書いてください"; return; }
+    ask.disabled = true; apply.hidden = true; result.replaceChildren();
+    info.textContent = settings.geminiKey ? `Gemini が ${entries.length}件を見ています…` : "Gemini のキーが無いので、指示に書かれた言葉を含むメモだけを動かします";
+    try { plan = await proposeMoves(entries, q); }
+    catch(e){ info.textContent = e.message; ask.disabled = false; return; }
+    ask.disabled = false;
+    if (!plan.size){ info.textContent = "動かすメモはありませんでした。指示を変えてみてください。"; return; }
+    const groups = new Map();
+    for (const [id, name] of plan){ if (!groups.has(name)) groups.set(name, []); groups.get(name).push(id); }
+    const byName = new Map([...genres.entries()].map(([id,g]) => [g.name, id]));
+    for (const [name, ids] of [...groups].sort((a,b) => b[1].length - a[1].length)){
+      const gid = byName.get(name);
+      result.append(el("div",{className:"label",style:"margin-top:6px;display:flex;align-items:center;gap:8px"},
+        el("span",{style:`width:10px;height:10px;border-radius:50%;background:${gid ? gColor(gid) : "var(--accent)"}`}),
+        `${name}${gid ? "" : "（新しく作る）"}  ${ids.length}件`));
+      for (const id of ids){
+        const m = memos.get(id);
+        const cb = el("input",{type:"checkbox",checked:true,id:"mv-"+id,onchange:e=>{ if (e.target.checked) plan.set(id, name); else plan.delete(id); }});
+        result.append(el("label",{className:"item",htmlFor:"mv-"+id}, cb, el("span",{className:"t"}, memoTitle(m)), el("span",{className:"meta"}, "← " + gName(m.genre))));
+      }
+    }
+    info.textContent = `${plan.size}件を動かす案です。動かしたくないものはチェックを外してください。`;
+    apply.hidden = false;
+  }},"提案を見る");
+  apply.addEventListener("click", async () => {
+    if (!plan?.size) return;
+    apply.disabled = ask.disabled = true;
+    const byName = new Map([...genres.entries()].map(([id,g]) => [g.name, id]));
+    const newRows = [], memoRows = [], touched = new Set();
+    for (const [id, name] of plan){
+      let gid = byName.get(name);
+      if (!gid){
+        const used = new Set([...genres.values()].map(g => g.color));
+        const color = PALETTE.find(p => !used.has(p)) || PALETTE[genres.size % PALETTE.length];
+        gid = "g" + uidGen(); const g = { name, color, createdAt:Date.now() + newRows.length };
+        genres.set(gid, g); byName.set(name, gid); newRows.push({ id:gid, name, color, created_at:new Date(g.createdAt).toISOString() });
+      }
+      const m = memos.get(id); if (!m) continue;
+      touched.add(m.genre);
+      const nm = { ...m, genre:gid }; memos.set(id, nm); memoRows.push(memoToRow(id, nm));
+    }
+    rebuild(); saveCache();
+    info.textContent = "保存中…";
+    if (newRows.length){ const { error } = await sb.from("genres").upsert(newRows); if (error) console.error(error); }
+    const { error } = await sb.from("memos").upsert(memoRows);
+    if (error){ info.textContent = "保存できませんでした（通信を確認）"; console.error(error); return; }
+    if (dropEmpty.checked){
+      const c = countBy();
+      for (const gid of touched) if (!c.get(gid) && genres.has(gid)){ await deleteGenre(gid); if (selectedGenre === gid) selectedGenre = "auto"; }
+    }
+    closeSheet();
+    toast(`${memoRows.length}件をまとめ直しました${newRows.length ? `（新しいジャンル ${newRows.length}個）` : ""}`);
+    userMoved = false; focusGenre = null;
+  });
+  openSheet(el("h2",{}, scopeGid ? `「${gName(scopeGid)}」をAIで整理` : "全部のメモをAIで整理", el("span",{className:"meta"},` ${entries.length}件`)),
+    el("div",{className:"note"},"どう分けたいかを書くと、AIが当てはまるメモを選んで振り分け案を出します。確認してから「まとめる」を押すまで何も変わりません。"),
+    instr, el("div",{className:"row"}, ask, apply,
+      el("label",{className:"note",htmlFor:"dropEmpty",style:"display:flex;gap:6px;align-items:center"}, dropEmpty, "空になったジャンルは消す")),
+    info, result,
+    el("div",{className:"row"}, el("button",{className:"btn",type:"button",onclick:closeSheet,style:"margin-left:auto"},"閉じる")));
+  instr.focus();
 }
 
 $("#dueBtn").addEventListener("click", dueSheet);
